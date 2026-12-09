@@ -37,8 +37,9 @@ function readPettyCashLedger(response: { success?: boolean; data?: unknown } | u
   return { balance: ledger.balance, entries: ledger.entries as PettyCashEntry[] };
 }
 
-async function postMultipartFormData(path: string, formData: FormData, timeoutMs = 120000) {
-  const token = getAuthTokenFromStorage();
+async function postMultipartFormData(path: string, formData: FormData, receiptUploadToken?: string) {
+  const token = receiptUploadToken ? undefined : getAuthTokenFromStorage();
+  const timeoutMs = 120000;
   const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
   const timer =
     controller && timeoutMs > 0
@@ -47,7 +48,8 @@ async function postMultipartFormData(path: string, formData: FormData, timeoutMs
   try {
     const response = await fetch(`${API_BASE_URL}${path}`, {
       method: 'POST',
-      headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+      headers: receiptUploadToken ? { 'X-Receipt-Upload-Token': receiptUploadToken } :
+        token ? { Authorization: `Bearer ${token}` } : undefined,
       body: formData,
       signal: controller?.signal,
     });
@@ -239,9 +241,9 @@ export const accountingService = {
     return response.data;
   },
 
-  getPettyCashLedger: async (company_id: number) => {
+  getPettyCashLedger: async (company_id: number, signal?: AbortSignal) => {
     const response = await api.get('/accounting/petty-cash', {
-      params: { company_id }, headers: { 'x-skip-error-popup': 'true' },
+      params: { company_id }, signal, headers: { 'x-skip-error-popup': 'true' },
     });
     return readPettyCashLedger(response.data);
   },
@@ -391,11 +393,10 @@ export const accountingService = {
   // 토큰으로 영수증 업로드 (휴대폰에서 사용)
   uploadExpenseReceipt: async (token: string, file: File, invoiceType: 'tax' | 'proforma' | 'none' = 'tax') => {
     const formData = new FormData();
-    formData.append('token', token);
     formData.append('file', file);
     formData.append('invoiceType', invoiceType);
     // axios Content-Type 이슈 회피: fetch는 boundary를 브라우저가 자동 설정
-    return postMultipartFormData('/accounting/expenses/upload-receipt', formData);
+    return postMultipartFormData('/accounting/expenses/upload-receipt', formData, token);
   },
 
   // 지출결의서 영수증 업로드 (PC)

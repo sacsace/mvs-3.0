@@ -15,6 +15,7 @@ import {
   A4_PAGE_MM,
   DOCUMENT_PDF_CAPTURE_ROOT_ATTR,
   DOCUMENT_PDF_SCALE_EMAIL,
+  loadPdfLibs,
   type DocumentPdfMarginsMm,
 } from '../../utils/pdf';
 
@@ -57,15 +58,6 @@ function injectPayslipCaptureCss(doc: Document, rootId: string) {
     }
   `;
   doc.head.appendChild(style);
-}
-
-let pdfLibsPromise: Promise<[typeof import('html2canvas'), typeof import('jspdf')]> | null = null;
-
-function loadPdfLibs() {
-  if (!pdfLibsPromise) {
-    pdfLibsPromise = Promise.all([import('html2canvas'), import('jspdf')]);
-  }
-  return pdfLibsPromise;
 }
 
 function nextCaptureRootId() {
@@ -206,7 +198,7 @@ async function capturePayslipCanvas(
   parked.forEach(({ el }) => el.parentNode?.removeChild(el));
 
   try {
-    const [{ default: html2canvas }] = await loadPdfLibs();
+    const { html2canvas } = await loadPdfLibs();
     const target = document.getElementById(rootId) as HTMLElement | null;
     if (!target) {
       throw new Error('Payslip PDF capture root not found');
@@ -314,7 +306,7 @@ export async function generatePayslipPdfBlob(
   options?: PayslipPdfOptions
 ): Promise<Blob> {
   const purpose = options?.purpose ?? 'download';
-  const [{}, { jsPDF }] = await loadPdfLibs();
+  const { jsPDF } = await loadPdfLibs();
   const canvas = await capturePayslipCanvas(row, companyInfo, options);
   const pdf = new jsPDF({
     unit: 'mm',
@@ -346,7 +338,7 @@ export async function generatePayslipEmailArtifacts(
   options?: PayslipPdfOptions
 ): Promise<{ pdfBlob: Blob; imageBlob: Blob }> {
   const purpose = 'email' as const;
-  const [{}, { jsPDF }] = await loadPdfLibs();
+  const { jsPDF } = await loadPdfLibs();
   const canvas = await capturePayslipCanvas(row, companyInfo, { ...options, purpose });
   const pdf = new jsPDF({
     unit: 'mm',
@@ -393,7 +385,7 @@ export async function downloadPayslipsPdfBatch(
     return { count: 1 };
   }
 
-  const [{}, { jsPDF }] = await loadPdfLibs();
+  const { jsPDF } = await loadPdfLibs();
   const pdf = new jsPDF({
     unit: 'mm',
     format: 'a4',

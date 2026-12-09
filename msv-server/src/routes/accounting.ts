@@ -1,4 +1,7 @@
 import { Router } from 'express';
+import { randomUUID } from 'node:crypto';
+import { authenticateExpenseReceiptUpload, expenseReceiptExtension, validateExpenseReceiptFiles } from '../utils/expenseReceiptUpload';
+import { buildDocumentDownloadFilename } from '../utils/documentDownloadFilename';
 import { searchHsnSac } from '../controllers/hsnSacController';
 import {
   addPettyCashExpense, createPettyCashReceiptUpload, downloadPettyCashReceipt,
@@ -46,6 +49,7 @@ import {
   retryExpenseTransfer,
   getReceiptUploadToken,
   uploadExpenseReceiptByToken,
+  downloadExpenseAttachment,
   addExpenseReportComment,
   updateExpenseReportComment,
   markExpenseReportCommentsRead,
@@ -163,19 +167,12 @@ const receiptStorage = multer.diskStorage({
   },
   filename: (_req, file, cb) => {
     // 임시 고유명으로 저장 후 controller에서 yyyyMMdd_PV (회사) (세부).ext 로 개명
-    const ext = path.extname(file.originalname || '') || '';
-    const finalName = `${Date.now()}_${Math.random().toString(36).slice(2, 10)}${ext}`;
-    cb(null, finalName);
+    cb(null, `${randomUUID()}.tmp`);
   }
 });
 const receiptUpload = multer({
   storage: receiptStorage,
-  limits: { fileSize: 20 * 1024 * 1024 },
-  fileFilter: (_req, file, cb) => {
-    // GST 계산식 첨부: 엑셀·PDF·이미지 등 모든 형식 허용
-    if (file) return cb(null, true);
-    cb(new Error('파일이 없습니다.'));
-  }
+  limits: { fileSize: 20 * 1024 * 1024, files: 10, fields: 4, fieldSize: 2048 },
 });
 
 const remittanceProofStorage = multer.diskStorage({
@@ -186,22 +183,18 @@ const remittanceProofStorage = multer.diskStorage({
       cb(error as Error, '');
     }
   },
-  filename: (_req, file, cb) => {
+  filename: (req, file, cb) => {
     let original = file.originalname || 'proof';
     try {
       original = Buffer.from(original, 'latin1').toString('utf8');
     } catch {
       // keep original
     }
-    const ext = path.extname(original) || '.png';
-    const base =
-      path
-        .basename(original, ext)
-        .replace(/[\\/:*?"<>|]/g, '')
-        .replace(/\s+/g, ' ')
-        .trim()
-        .slice(0, 100) || 'proof';
-    cb(null, `${base}${ext}`);
+    const ext = path.extname(original);
+    const stem = buildDocumentDownloadFilename({
+      code: 'RT', companyName: `PV-${req.params.id}`, detail: path.basename(original, ext),
+    });
+    cb(null, `${stem}_${randomUUID().slice(0, 13)}.${expenseReceiptExtension(original)}`);
   }
 });
 const remittanceProofUpload = multer({
@@ -361,7 +354,8 @@ const eInvoiceDeletePerm = requireAdminRootOrMenuPermissionAnyOf(
 );
 
 // 토큰으로 영수증 업로드 (인증 미들웨어 없음 - 휴대폰에서 QR 스캔 후 호출)
-router.post('/expenses/upload-receipt', receiptUpload.single('file'), uploadExpenseReceiptByToken);
+router.post('/expenses/upload-receipt', authenticateExpenseReceiptUpload,
+  receiptUpload.single('file'), validateExpenseReceiptFiles, uploadExpenseReceiptByToken);
 const pettyCashReceiptUpload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 5 * 1024 * 1024, files: 1, fields: 6, fieldSize: 2048 },
@@ -726,8 +720,10 @@ router.post(
   restrictAuditToReadOnly,
   markExpenseReportCommentsRead
 );
-router.get('/expenses/:id/receipt-upload-token', getReceiptUploadToken);
-router.post('/expenses/:id/upload-receipt', restrictAuditToReadOnly, receiptUpload.array('files'), uploadExpenseReceiptById);
+router.get('/expenses/:id/receipt-upload-token', restrictAuditToReadOnly, getReceiptUploadToken);
+router.get('/expenses/:id/attachments/:category/:filename', downloadExpenseAttachment);
+router.post('/expenses/:id/upload-receipt', restrictAuditToReadOnly,
+  receiptUpload.array('files', 10), validateExpenseReceiptFiles, uploadExpenseReceiptById);
 router.delete('/expenses/:id/receipt', restrictAuditToReadOnly, deleteExpenseReceipt);
 router.post(
   '/expenses',
@@ -807,12 +803,14 @@ router.post(
   '/expenses/:id/complete-payment',
   restrictAuditToReadOnly,
   remittanceProofUpload.single('proof'),
+  validateExpenseReceiptFiles,
   completeExpensePayment
 );
 router.post(
   '/expenses/:id/retry-transfer',
   restrictAuditToReadOnly,
   remittanceProofUpload.single('proof'),
+  validateExpenseReceiptFiles,
   retryExpenseTransfer
 );
 

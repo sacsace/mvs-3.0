@@ -1,4 +1,4 @@
-import fs from 'fs';
+import { promises as fs } from 'node:fs';
 import path from 'path';
 import { getUploadRoot } from './uploadPath';
 
@@ -16,11 +16,12 @@ export function sanitizeFilenamePart(
     .replace(/\bpvt\.?\s*ltd\.?\b/gi, '')
     .replace(/\bpvt\.?\s*limited\b/gi, '')
     .replace(/[\\/:*?"<>|]+/g, '_')
+    .replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g, '')
     .replace(/\s+/g, ' ')
     .replace(/_+/g, '_')
     .replace(/^[.\s_]+|[.\s_]+$/g, '')
     .replace(/[,\s]+$/g, '');
-  return cleaned.slice(0, maxLength).trim() || fallback;
+  return Array.from(cleaned).slice(0, maxLength).join('').trim() || fallback;
 }
 
 /** yyyyMMdd (로컬 기준) */
@@ -66,7 +67,15 @@ export function buildDocumentDownloadFilename(options: {
     fallback: options.code,
     maxLength: options.detailMaxLength ?? 40,
   });
-  const base = `${ymd}_${options.code} (${company}) (${detail})`;
+  const fit = (value: string) => {
+    let output = '';
+    for (const character of value) {
+      if (Buffer.byteLength(output + character) > 100) break;
+      output += character;
+    }
+    return output.trimEnd();
+  };
+  const base = `${ymd}_${options.code} (${fit(company)}) (${fit(detail)})`;
   const ext = String(options.extension || '')
     .replace(/^\./, '')
     .replace(/[^a-z0-9]/gi, '')
@@ -75,29 +84,12 @@ export function buildDocumentDownloadFilename(options: {
   return ext ? `${base}.${ext}` : base;
 }
 
-/** 같은 폴더에 동일명이 있으면 ` (2)`, ` (3)` … 접미사 */
-export function uniqueFilenameInDir(dirAbs: string, filename: string): string {
-  const ext = path.extname(filename);
-  const stem = path.basename(filename, ext);
-  let candidate = filename;
-  let n = 2;
-  while (fs.existsSync(path.join(dirAbs, candidate))) {
-    candidate = `${stem} (${n})${ext}`;
-    n += 1;
-    if (n > 999) {
-      candidate = `${stem}_${Date.now()}${ext}`;
-      break;
-    }
-  }
-  return candidate;
-}
-
 /**
  * multer가 저장한 임시 파일을 표준명으로 개명하고,
  * DB에 넣을 상대경로 `expense-receipts/...` 를 반환한다.
  * Tax Invoice → RI, Proforma / 인보이스 없음 → PI
  */
-export function finalizeExpenseReceiptFilename(options: {
+export async function finalizeExpenseReceiptFilename(options: {
   multerFilename: string;
   companyName?: string | null;
   detail?: string | null;
@@ -105,19 +97,15 @@ export function finalizeExpenseReceiptFilename(options: {
   originalName?: string | null;
   /** Tax Invoice면 'RI', Proforma·인보이스 없음은 'PI' */
   code?: DocumentDownloadCode;
-}): { relativePath: string; absolutePath: string; filename: string } {
+}): Promise<{ relativePath: string; absolutePath: string; filename: string }> {
   const subdir = 'expense-receipts';
   const dirAbs = path.join(getUploadRoot(), subdir);
-  fs.mkdirSync(dirAbs, { recursive: true });
-
   const srcAbs = path.join(dirAbs, options.multerFilename);
-  if (!fs.existsSync(srcAbs)) {
-    throw new Error(`receipt missing on disk: ${srcAbs}`);
-  }
 
   const fromOriginal = path.extname(String(options.originalName || ''));
   const fromMulter = path.extname(options.multerFilename);
-  const ext = (fromOriginal || fromMulter || '.bin').replace(/^\./, '').toLowerCase() || 'bin';
+  const rawExt = (fromOriginal || fromMulter || '.bin').replace(/^\./, '').toLowerCase() || 'bin';
+  const ext = rawExt === 'jpeg' ? 'jpg' : rawExt;
 
   const code: DocumentDownloadCode =
     options.code === 'RI' || options.code === 'PI' || options.code === 'RT' || options.code === 'Invoice'
@@ -131,13 +119,17 @@ export function finalizeExpenseReceiptFilename(options: {
     date: options.date,
     extension: ext,
   });
-  const finalName = uniqueFilenameInDir(dirAbs, desired);
-  const destAbs = path.join(dirAbs, finalName);
-
-  if (path.resolve(srcAbs) !== path.resolve(destAbs)) {
-    fs.renameSync(srcAbs, destAbs);
+  const suffix = path.extname(desired);
+  const stem = path.basename(desired, suffix);
+  for (let n = 1; n <= 999; n += 1) {
+    const filename = n === 1 ? desired : `${stem} (${n})${suffix}`;
+    const absolutePath = path.join(dirAbs, filename);
+    try {
+      await fs.link(srcAbs, absolutePath);
+      return { relativePath: `${subdir}/${filename}`, absolutePath, filename };
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+    }
   }
-
-  const relativePath = path.join(subdir, finalName).replace(/\\/g, '/');
-  return { relativePath, absolutePath: destAbs, filename: finalName };
+  throw new Error('Could not allocate a unique receipt filename');
 }

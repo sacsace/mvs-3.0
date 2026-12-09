@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   Alert, Box, Button, Card, CardContent, Dialog, DialogActions, DialogContent, DialogTitle, LinearProgress,
   Stack, Table, TableBody, TableCell, TableContainer, TableHead, TablePagination, TableRow, TextField, Typography, useTheme,
@@ -11,6 +11,9 @@ import QRCode from 'qrcode';
 type Ledger = Awaited<ReturnType<typeof accountingService.getPettyCashLedger>>;
 type Entry = Ledger['entries'][number];
 type FundingPeriod = { start: string; end: string; entries: Entry[] };
+
+const isReceiptImage = (type: string) => type === 'image/png' || type === 'image/jpeg';
+const receiptExtension = /\.(pdf|png|jpe?g)$/i;
 
 function getLatestFundingPeriod(entries: Entry[]) {
   const chronological = [...entries].sort((a, b) => a.date.localeCompare(b.date) ||
@@ -71,7 +74,7 @@ export default function PettyCashLedger({ companyId, canRecord, today, onRequest
 
   useEffect(() => {
     setPreviewOpen(false);
-    if (!receipt || !(receipt.type === 'image/png' || receipt.type === 'image/jpeg' ||
+    if (!receipt || !(isReceiptImage(receipt.type) ||
       (!receipt.type && /\.(png|jpe?g)$/i.test(receipt.name)))) {
       setImagePreview(null);
       return;
@@ -82,15 +85,15 @@ export default function PettyCashLedger({ companyId, canRecord, today, onRequest
   }, [receipt]);
 
   useEffect(() => {
-    let cancelled = false;
+    const request = new AbortController();
     setLedger(null);
     setError('');
-    accountingService.getPettyCashLedger(companyId).then(data => {
-      if (!cancelled) setLedger(data);
-    }).catch(error => {
-      if (!cancelled) setError(error?.response?.data?.message || t('expenseApproval.pettyCash.loadFailed'));
+    accountingService.getPettyCashLedger(companyId, request.signal).then(data => {
+      if (!request.signal.aborted) setLedger(data);
+    }).catch(() => {
+      if (!request.signal.aborted) setError(t('expenseApproval.pettyCash.loadFailed'));
     });
-    return () => { cancelled = true; };
+    return () => request.abort();
   }, [companyId, reloadCount, t]);
 
   useEffect(() => {
@@ -122,10 +125,18 @@ export default function PettyCashLedger({ companyId, canRecord, today, onRequest
   }, [companyId, qrUpload, t]);
 
   const attachReceipt = (file: File) => {
-    const tooLarge = file.size > 5 * 1024 * 1024;
+    if (!isReceiptImage(file.type) && file.type !== 'application/pdf' &&
+      (file.type || !receiptExtension.test(file.name))) {
+      setError(label('receiptUnsupported'));
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      setError(label('receiptTooLarge'));
+      return;
+    }
     setReceiptUploadId(undefined);
-    setError(tooLarge ? label('receiptTooLarge') : '');
-    setReceipt(tooLarge ? null : file);
+    setError('');
+    setReceipt(file);
   };
 
   const openQrUpload = async () => {
@@ -212,7 +223,8 @@ export default function PettyCashLedger({ companyId, canRecord, today, onRequest
   };
   const money = (value: number) => value.toLocaleString(i18n.language, { style: 'currency', currency: 'INR' });
   const query = search.trim().toLocaleLowerCase();
-  const selectedPeriod = customRange ? undefined : getLatestFundingPeriod(ledger?.entries ?? []);
+  const latestFundingPeriod = useMemo(() => getLatestFundingPeriod(ledger?.entries ?? []), [ledger]);
+  const selectedPeriod = customRange ? undefined : latestFundingPeriod;
   const displayedFromDate = customRange?.start ?? selectedPeriod?.start ?? '';
   const displayedToDate = customRange?.end ?? selectedPeriod?.end ?? '';
   const updateDateRange = (start: string, end: string) => {
@@ -275,10 +287,9 @@ export default function PettyCashLedger({ companyId, canRecord, today, onRequest
                 {canRecord && (
                   <Stack component="form" onSubmit={addEntry} spacing={1.5} onPaste={event => {
                     if (saving || qrLoading || qrUpload) return;
-                    const isSupportedImage = (type: string) => type === 'image/png' || type === 'image/jpeg';
                     const clipboard = event.clipboardData;
-                    const image = Array.from(clipboard.files).find(file => isSupportedImage(file.type)) ??
-                      Array.from(clipboard.items).find(item => item.kind === 'file' && isSupportedImage(item.type))?.getAsFile();
+                    const image = Array.from(clipboard.files).find(file => file.type.startsWith('image/')) ??
+                      Array.from(clipboard.items).find(item => item.kind === 'file' && item.type.startsWith('image/'))?.getAsFile();
                     if (!image) return;
                     event.preventDefault();
                     attachReceipt(image);

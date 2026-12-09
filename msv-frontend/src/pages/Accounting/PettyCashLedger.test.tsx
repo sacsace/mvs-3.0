@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { accountingService } from '../../services/api';
 import PettyCashLedger from './PettyCashLedger';
 
@@ -67,6 +67,10 @@ test('blocks spending above the balance and records a return with deposit proof'
     expect(screen.getByRole('img', { name: 'deposit.png' })).toHaveAttribute('src', 'blob:receipt');
     fireEvent.click(screen.getByRole('button', { name: 'close' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    fireEvent.paste(screen.getByText('pasteReceiptHint'), {
+      clipboardData: { files: [new File(['image'], 'deposit.gif', { type: 'image/gif' })], items: [] },
+    });
+    expect(screen.getByText('receiptUnsupported')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'recordReturn' }));
 
     expect(await screen.findByText('return')).toBeInTheDocument();
@@ -76,6 +80,7 @@ test('blocks spending above the balance and records a return with deposit proof'
       kind: 'return', amount: 100, receipt: image,
     }));
   } finally {
+    cleanup();
     URL.createObjectURL = createObjectURL;
     URL.revokeObjectURL = revokeObjectURL;
     if (originalCrypto) Object.defineProperty(window, 'crypto', originalCrypto);

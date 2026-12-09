@@ -8,6 +8,7 @@ import EmployeePersonalRecordContent, {
 import {
   A4_PAGE_MM,
   DOCUMENT_PDF_CAPTURE_ROOT_ATTR,
+  loadPdfLibs,
   type DocumentPdfMarginsMm,
 } from '../../utils/pdf';
 
@@ -28,15 +29,6 @@ const PDF_CAPTURE_WIDTH_PX = 780;
  * html2canvas는 비트맵 — scale 3 + PNG로 글자 번짐을 줄인다.
  */
 const PDF_CAPTURE_SCALE = 3;
-
-let pdfLibsPromise: Promise<[typeof import('html2canvas'), typeof import('jspdf')]> | null = null;
-
-function loadPdfLibs() {
-  if (!pdfLibsPromise) {
-    pdfLibsPromise = Promise.all([import('html2canvas'), import('jspdf')]);
-  }
-  return pdfLibsPromise;
-}
 
 function injectPersonalRecordCaptureCss(doc: Document, rootId: string) {
   const root = doc.getElementById(rootId);
@@ -109,7 +101,7 @@ function buildPageSlices(
 export async function generateEmployeePersonalRecordPdfBlob(
   props: EmployeePersonalRecordProps
 ): Promise<Blob> {
-  const [{ default: html2canvas }, { jsPDF }] = await loadPdfLibs();
+  const { html2canvas, jsPDF } = await loadPdfLibs();
   const rootId = `employee-record-pdf-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
   const container = document.createElement('div');
   container.style.position = 'fixed';

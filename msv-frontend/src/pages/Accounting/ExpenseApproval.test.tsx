@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { accountingService, companyService, partnerService } from '../../services/api';
 import { showWarningPopup } from '../../utils/errorHandler';
@@ -89,6 +89,26 @@ test('waits for the default company before loading expenses and shows only the a
   expect(accountingService.getExpenseReports).toHaveBeenCalledWith({ company_id: 20 });
 });
 
+test('selects the displayed range between two PDF checkboxes on Shift-click', async () => {
+  (companyService.getCompanies as jest.Mock).mockResolvedValue([{ id: 20, name: 'Minsub Ventures' }]);
+  (accountingService.getExpenseReports as jest.Mock).mockResolvedValue({
+    success: true,
+    data: [1, 2, 3, 4].map(id => ({
+      id, title: `Expense ${id}`, status: 'submitted', company_id: 20, created_at: `2026-12-0${id}`,
+    })),
+  });
+  render(<MemoryRouter><ExpenseApproval /></MemoryRouter>);
+
+  const checkboxes = await screen.findAllByRole('checkbox', { name: /^Select for PDF download:/ });
+  expect(checkboxes).toHaveLength(4);
+  fireEvent.click(checkboxes[2]);
+  fireEvent.click(checkboxes[0], { shiftKey: true });
+  checkboxes.slice(0, 3).forEach(checkbox => expect(checkbox).toBeChecked());
+  expect(checkboxes[3]).not.toBeChecked();
+  fireEvent.click(checkboxes[1]);
+  expect(checkboxes[1]).not.toBeChecked();
+});
+
 test('offers deletion only for expenses without a protected petty cash record', async () => {
   (companyService.getCompanies as jest.Mock).mockResolvedValue([{ id: 20, name: 'Minsub Ventures' }]);
   (accountingService.getExpenseReports as jest.Mock).mockResolvedValue({
@@ -120,8 +140,8 @@ test('calculates each item at its own TDS rate and deducts the sum once', async 
 
   const updateItem = (index: number, price: string, rate: string) => {
     const input = screen.getByRole('spinbutton', { name: `expenseApproval.voucher.perItemTdsRate (${index})` });
-    const row = within(input.closest('tr')!);
-    fireEvent.change(row.getByPlaceholderText('expenseApproval.voucher.placeholderUnitPrice'), { target: { value: price } });
+    const unitPrices = screen.getAllByPlaceholderText('expenseApproval.voucher.placeholderUnitPrice');
+    fireEvent.change(unitPrices[index - 1], { target: { value: price } });
     fireEvent.change(input, { target: { value: rate } });
   };
   updateItem(1, '100', '2');

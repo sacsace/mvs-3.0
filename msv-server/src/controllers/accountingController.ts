@@ -1,6 +1,5 @@
 import { Request, Response } from 'express';
 import fs from 'fs';
-import jwt from 'jsonwebtoken';
 import path from 'path';
 import { RequestWithUser } from '../types';
 import { Invoice, InvoiceItem, Customer, ExpenseReport, Budget, Asset, Company, CompanyGstNumber, Approval, User, RoomBooking, Department, Position } from '../models';
@@ -38,6 +37,7 @@ import {
   invoiceMatchesAssignedScope,
 } from '../services/workAssigneeScope';
 import { finalizeExpenseReceiptFilename } from '../utils/documentDownloadFilename';
+import { createExpenseReceiptToken } from '../utils/expenseReceiptUpload';
 import { getUploadRoot } from '../utils/uploadPath';
 import { resolveRequestCompanyId } from '../utils/resolveRequestCompanyId';
 import { readPettyCashSpendingReport } from '../services/pettyCashSpendingReport';
@@ -4376,6 +4376,54 @@ export const changeExpenseApprover = async (req: RequestWithUser, res: Response)
 };
 
 // 지출결의서 영수증 업로드용 토큰 발급 (휴대폰 QR 스캔 후 업로드용)
+export const downloadExpenseAttachment = async (req: RequestWithUser, res: Response) => {
+  const { id, category, filename } = req.params;
+  const notFound = () => res.status(404).json({ success: false, message: '첨부파일을 찾을 수 없습니다.' });
+  if (!/^\d+$/.test(id) || !['expense-receipts', 'expense-remittance-proofs'].includes(category) ||
+    !filename || filename === '.' || filename === '..' || /[\\/:\x00-\x1f]/.test(filename)) return notFound();
+
+  const relativePath = `${category}/${filename}`;
+  const matchesPath = (stored: unknown) => {
+    if (typeof stored !== 'string') return false;
+    let value = stored.trim().replace(/\\/g, '/');
+    if (/^https?:\/\//i.test(value)) {
+      try { value = new URL(value).pathname; } catch { return false; }
+    }
+    value = value.replace(/^\/?uploads\//i, '');
+    if (value === relativePath) return true;
+    try { value = decodeURIComponent(value); } catch { return false; }
+    return value === relativePath;
+  };
+  try {
+    const expense = await ExpenseReport.findOne({
+      where: expenseScopeWhere(req.user, id),
+      attributes: ['id', 'tenant_id', 'company_id', 'requester_id', 'items', 'title', 'attachments', 'bank_transfer_logs'],
+    });
+    if (!expense) return notFound();
+    const clientScope = await resolveAssignedClientScope(req.user);
+    if (clientScope.enforced && !expenseMatchesAssignedScope(expense, clientScope)) return notFound();
+    const visibleExpense = sanitizeExpenseForUser(expense, req.user);
+    const linked = category === 'expense-receipts'
+      ? normalizeExpenseAttachments(visibleExpense.attachments).some(file => matchesPath(file.path))
+      : (visibleExpense.bank_transfer_logs ?? []).some((log: any) => matchesPath(log?.proof ?? log?.payload?.proof));
+    if (!linked) return notFound();
+
+    res.set('Cache-Control', 'private, no-store');
+    if (!/\.(pdf|png|jpe?g|gif|webp)$/i.test(filename)) {
+      res.attachment(filename);
+      res.type('application/octet-stream');
+    }
+    return res.sendFile(filename, { root: path.join(getUploadRoot(), category), dotfiles: 'deny', cacheControl: false },
+      (error) => {
+        if (!error) return;
+        if (!res.headersSent) notFound();
+        else res.destroy(error);
+      });
+  } catch {
+    return res.status(500).json({ success: false, message: '첨부파일을 불러오지 못했습니다.' });
+  }
+};
+
 export const getReceiptUploadToken = async (req: RequestWithUser, res: Response) => {
   try {
     const { id } = req.params;
@@ -4389,12 +4437,8 @@ export const getReceiptUploadToken = async (req: RequestWithUser, res: Response)
     if (expense.requester_id !== user_id) {
       return res.status(403).json({ success: false, message: '본인이 신청한 결의서만 영수증을 첨부할 수 있습니다.' });
     }
-    const token = jwt.sign(
-      { expenseId: expense.id, userId: user_id },
-      env.JWT_SECRET,
-      { expiresIn: '10m' }
-    );
-    res.json({ success: true, token });
+    const token = createExpenseReceiptToken(Number(expense.id), Number(user_id));
+    res.set('Cache-Control', 'no-store').json({ success: true, token });
   } catch (error: any) {
     console.error('영수증 업로드 토큰 발급 오류:', error);
     res.status(500).json({ success: false, message: '토큰 발급에 실패했습니다.' });
@@ -4404,20 +4448,11 @@ export const getReceiptUploadToken = async (req: RequestWithUser, res: Response)
 // 토큰으로 영수증 업로드 (휴대폰에서 호출, 인증 없음)
 export const uploadExpenseReceiptByToken = async (req: Request, res: Response) => {
   try {
-    const token = (req.query.token as string) || (req.body && req.body.token);
-    if (!token) {
-      return res.status(400).json({ success: false, message: '토큰이 필요합니다.' });
-    }
     const file = (req as any).file;
     if (!file || !file.filename) {
       return res.status(400).json({ success: false, message: '파일이 필요합니다.' });
     }
-    let decoded: { expenseId: number; userId: number };
-    try {
-      decoded = jwt.verify(token, env.JWT_SECRET) as { expenseId: number; userId: number };
-    } catch {
-      return res.status(401).json({ success: false, message: '유효하지 않거나 만료된 토큰입니다.' });
-    }
+    const decoded = res.locals.receiptUploadClaims as { expenseId: number; userId: number };
     const expense = await (ExpenseReport as any).findOne({
       where: { id: decoded.expenseId, is_active: true }
     });
@@ -4435,7 +4470,7 @@ export const uploadExpenseReceiptByToken = async (req: Request, res: Response) =
     let relativePath: string;
     try {
       const naming = await resolveExpenseReceiptNaming(expense);
-      const finalized = finalizeExpenseReceiptFilename({
+      const finalized = await finalizeExpenseReceiptFilename({
         multerFilename: file.filename,
         companyName: naming.companyName,
         detail: naming.detail,
@@ -4444,6 +4479,7 @@ export const uploadExpenseReceiptByToken = async (req: Request, res: Response) =
         code: invoiceType === 'tax' ? 'RI' : 'PI',
       });
       relativePath = finalized.relativePath;
+      res.locals.pendingReceiptPaths = [finalized.absolutePath];
     } catch (renameErr: any) {
       console.error('[upload] receipt rename failed:', renameErr?.message || renameErr);
       return res.status(500).json({ success: false, message: '파일 저장에 실패했습니다. 잠시 후 다시 시도해주세요.' });
@@ -4458,6 +4494,7 @@ export const uploadExpenseReceiptByToken = async (req: Request, res: Response) =
       });
     }
     await expense.update(patch);
+    res.locals.pendingReceiptPaths = [];
     await tryFinalizeExpenseIfReady(expense, decoded.userId);
     await expense.reload();
     res.json({
@@ -4501,11 +4538,13 @@ export const uploadExpenseReceiptById = async (req: RequestWithUser, res: Respon
     }
     const attachments = normalizeExpenseAttachments(expense.attachments);
     const newRows: ExpenseAttachmentRecord[] = [];
+    const pendingReceiptPaths: string[] = [];
+    res.locals.pendingReceiptPaths = pendingReceiptPaths;
     const naming = await resolveExpenseReceiptNaming(expense);
     for (const file of files) {
       if (!file.filename) continue;
       try {
-        const finalized = finalizeExpenseReceiptFilename({
+        const finalized = await finalizeExpenseReceiptFilename({
           multerFilename: file.filename,
           companyName: naming.companyName,
           detail: naming.detail,
@@ -4513,6 +4552,7 @@ export const uploadExpenseReceiptById = async (req: RequestWithUser, res: Respon
           originalName: (file as any).originalname,
           code: invoiceType === 'tax' ? 'RI' : 'PI',
         });
+        pendingReceiptPaths.push(finalized.absolutePath);
         newRows.push({ path: finalized.relativePath, invoiceType });
       } catch (renameErr: any) {
         console.error('[upload] receipt rename failed:', renameErr?.message || renameErr);
@@ -4531,6 +4571,7 @@ export const uploadExpenseReceiptById = async (req: RequestWithUser, res: Respon
       });
     }
     await expense.update(patch);
+    res.locals.pendingReceiptPaths = [];
     await tryFinalizeExpenseIfReady(expense, user_id);
     await expense.reload();
     res.json({
@@ -5131,6 +5172,7 @@ export const completeExpensePayment = async (req: RequestWithUser, res: Response
       bank_transfer_logs: transferLogs,
       bank_transfer_error: null
     });
+    res.locals.keepUploadedProof = true;
 
     notifyUser(
       req,

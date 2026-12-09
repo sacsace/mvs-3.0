@@ -5456,6 +5456,7 @@ export default {
         previewReceipt: 'Preview attachment',
         pasteReceiptHint: 'Copy an image, then click here or in a field and press Ctrl+V to attach it.',
         receiptTooLarge: 'The receipt must be 5 MB or smaller.',
+        receiptUnsupported: 'Attach a PDF, JPG, or PNG file.',
         receiptMissing: 'No attachment',
         downloadReceipt: 'Download',
         downloadFailed: 'Could not download the supporting document.',

@@ -3,6 +3,37 @@ import { API_BASE_URL, getAuthTokenFromStorage } from '../services/api/client';
 /** API 베이스에서 /api 접미사 제거 (정적 파일 호스트) */
 export const getApiOrigin = (): string => API_BASE_URL.replace(/\/api\/?$/, '');
 
+/** Only this application's upload host may receive the session credential. */
+export const isAuthenticatedUploadUrl = (url: string): boolean => {
+  try {
+    const target = new URL(url, window.location.origin);
+    const api = new URL(getApiOrigin() || '/', window.location.origin);
+    return target.origin === api.origin &&
+      (target.pathname.startsWith('/uploads/') ||
+        /^\/api\/accounting\/expenses\/\d+\/attachments\//.test(target.pathname));
+  } catch {
+    return false;
+  }
+};
+
+export const getExpenseAttachmentUrl = (expenseId: number | null | undefined, storedPath: string): string => {
+  let source = storedPath.trim().replace(/\\/g, '/');
+  const isAbsolute = /^https?:\/\//i.test(source);
+  if (isAbsolute) {
+    try { source = new URL(source).pathname; } catch { return ''; }
+  }
+  const match = source
+    .match(/^\/?(?:uploads\/)?(expense-receipts|expense-remittance-proofs)\/([^/]+)$/);
+  if (!expenseId || !match) return '';
+  const [, category, name] = match;
+  let filename = name;
+  if (isAbsolute) {
+    try { filename = decodeURIComponent(name); } catch { /* Use the stored filename verbatim. */ }
+  }
+  return new URL(`${API_BASE_URL}/accounting/expenses/${expenseId}/attachments/${category}/${encodeURIComponent(filename)}`,
+    window.location.origin).href;
+};
+
 /**
  * 인증이 필요한 /uploads URL 생성 (img·a 태그용 access_token 쿼리)
  * @param path `/uploads/...` 또는 `product-images/foo.jpg`
@@ -82,29 +113,31 @@ export const getUploadAbsoluteUrl = (pathOrUrl?: string | null): string => {
  */
 export const fetchUploadObjectUrl = async (
   pathOrUrl?: string | null,
-  opts?: { forceMime?: string }
+  opts?: { forceMime?: string; signal?: AbortSignal }
 ): Promise<string> => {
   const raw = String(pathOrUrl || '').trim();
   if (!raw) throw new Error('empty upload path');
   if (raw.startsWith('blob:') || raw.startsWith('data:')) return raw;
 
   const absolute = getUploadAbsoluteUrl(raw);
-  const token = getAuthTokenFromStorage();
+  const token = isAuthenticatedUploadUrl(absolute) ? getAuthTokenFromStorage() : null;
   const headers: Record<string, string> = {};
   if (token) headers.Authorization = `Bearer ${token}`;
 
   const res = await fetch(absolute, {
     headers,
-    credentials: 'include',
+    credentials: token ? 'same-origin' : 'omit',
+    redirect: token ? 'error' : 'follow',
     cache: 'no-store',
+    signal: opts?.signal,
   });
   if (!res.ok) throw new Error(`upload fetch ${res.status}`);
 
-  const buffer = await res.arrayBuffer();
-  if (!buffer.byteLength) throw new Error('empty upload body');
+  const blob = await res.blob();
+  if (!blob.size) throw new Error('empty upload body');
 
   if (opts?.forceMime === 'application/pdf') {
-    const head = new Uint8Array(buffer, 0, Math.min(5, buffer.byteLength));
+    const head = new Uint8Array(await blob.slice(0, 5).arrayBuffer());
     const isPdf =
       head.length >= 4 &&
       head[0] === 0x25 && // %
@@ -112,16 +145,10 @@ export const fetchUploadObjectUrl = async (
       head[2] === 0x44 && // D
       head[3] === 0x46; // F
     if (!isPdf) throw new Error('not a pdf');
-    return URL.createObjectURL(new Blob([buffer], { type: 'application/pdf' }));
   }
 
-  let blob = new Blob([buffer], {
-    type: opts?.forceMime || res.headers.get('content-type') || undefined,
-  });
-  if (opts?.forceMime && blob.type !== opts.forceMime) {
-    blob = new Blob([buffer], { type: opts.forceMime });
-  }
-  return URL.createObjectURL(blob);
+  return URL.createObjectURL(opts?.forceMime && blob.type !== opts.forceMime
+    ? blob.slice(0, blob.size, opts.forceMime) : blob);
 };
 
 /** 인증 포함 업로드 파일을 로컬에 저장 */
@@ -129,7 +156,7 @@ export const downloadUploadFile = async (pathOrUrl?: string | null, filename?: s
   const url =
     pathOrUrl && (pathOrUrl.startsWith('http') || pathOrUrl.startsWith('blob:') || pathOrUrl.startsWith('data:'))
       ? pathOrUrl
-      : getUploadUrl(pathOrUrl);
+      : getUploadAbsoluteUrl(pathOrUrl);
   if (!url) return;
   const suggested = (filename || fileNameFromUrl(url)).replace(/[\\/:*?"<>|]/g, '_') || 'image';
   try {
@@ -140,9 +167,11 @@ export const downloadUploadFile = async (pathOrUrl?: string | null, filename?: s
     document.body.appendChild(a);
     a.click();
     a.remove();
-    window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1500);
+    if (objectUrl !== pathOrUrl) window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1500);
   } catch {
-    window.open(url, '_blank', 'noopener,noreferrer');
+    if (!isAuthenticatedUploadUrl(url) && /^https?:\/\//i.test(url)) {
+      window.open(url, '_blank', 'noopener,noreferrer');
+    }
   }
 };
 

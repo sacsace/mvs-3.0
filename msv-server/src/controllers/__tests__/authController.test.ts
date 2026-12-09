@@ -70,9 +70,6 @@ describe('AuthController', () => {
           password: 'password123'
         });
 
-      // 실제 응답을 확인하고 적절한 상태 코드로 수정
-      console.log('Login response:', response.status, response.body);
-      
       // 데이터베이스에 사용자가 없을 경우 401이 예상됨
       expect([200, 401]).toContain(response.status);
       
@@ -161,7 +158,6 @@ describe('AuthController', () => {
           .get('/api/auth/profile')
           .set('Authorization', `Bearer ${token}`);
 
-        console.log('Profile response:', response.status, response.body);
         
         expect([200, 401, 403]).toContain(response.status);
         
@@ -174,7 +170,6 @@ describe('AuthController', () => {
         }
       } else {
         // 로그인이 실패한 경우 테스트 스킵
-        console.log('Login failed, skipping profile test');
         expect(true).toBe(true); // 테스트 통과로 처리
       }
     });

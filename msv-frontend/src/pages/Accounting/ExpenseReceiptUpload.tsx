@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { useLocation, useSearchParams } from 'react-router-dom';
 import {
   Box,
   Button,
@@ -24,7 +24,9 @@ const ExpenseReceiptUpload: React.FC = () => {
   const { t, i18n } = useTranslation();
   const setMenuLanguage = useMenuStore((s) => s.setLanguage);
   const [searchParams] = useSearchParams();
-  const token = useMemo(() => searchParams.get('token') || '', [searchParams]);
+  const { hash } = useLocation();
+  const token = useMemo(() => new URLSearchParams(hash.slice(1)).get('token') || searchParams.get('token') || '',
+    [hash, searchParams]);
   const isPettyCash = searchParams.get('purpose') === 'petty-cash';
   const [file, setFile] = useState<File | null>(null);
   const [invoiceType, setInvoiceType] = useState<'tax' | 'proforma'>('tax');
@@ -128,7 +130,7 @@ const ExpenseReceiptUpload: React.FC = () => {
               <input
                 hidden
                 type="file"
-                accept={isPettyCash ? '.pdf,.jpg,.jpeg,.png' : 'image/*,application/pdf'}
+                accept={isPettyCash ? '.pdf,.jpg,.jpeg,.png' : '.pdf,.jpg,.jpeg,.png,.gif,.webp,.xls,.xlsx'}
                 capture={isPettyCash ? undefined : 'environment'}
                 onChange={(e) => setFile(e.target.files?.[0] || null)}
               />

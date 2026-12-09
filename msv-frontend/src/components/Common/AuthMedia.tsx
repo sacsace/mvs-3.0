@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Box, SxProps, Theme } from '@mui/material';
-import { getApiOrigin, getUploadUrl } from '../../utils/uploadUrl';
+import { getUploadAbsoluteUrl, isAuthenticatedUploadUrl } from '../../utils/uploadUrl';
 import { getAuthTokenFromStorage } from '../../services/api/client';
 
 type AuthMediaProps = {
@@ -45,23 +45,16 @@ const AuthMedia: React.FC<AuthMediaProps> = ({ src, alt = '', sx, style, classNa
         return;
       }
 
-      const token = getAuthTokenFromStorage();
-      const absolute =
-        raw.startsWith('http://') || raw.startsWith('https://')
-          ? raw.split('?')[0]
-          : `${getApiOrigin()}${
-              raw.startsWith('/uploads/')
-                ? raw
-                : `/uploads/${raw.replace(/^\/+/, '')}`
-            }`;
+      const absolute = getUploadAbsoluteUrl(raw);
 
       // 외부 절대 URL(토큰 불필요)은 그대로 사용
-      if (isInlineOrAbsoluteMedia(raw) && !raw.includes('/uploads/')) {
+      if (isInlineOrAbsoluteMedia(raw) && !isAuthenticatedUploadUrl(absolute)) {
         if (!cancelled) setObjectUrl(raw);
         return;
       }
 
       try {
+        const token = isAuthenticatedUploadUrl(absolute) ? getAuthTokenFromStorage() : null;
         const headers: Record<string, string> = {};
         if (token) headers.Authorization = `Bearer ${token}`;
         const res = await fetch(absolute, {
@@ -75,10 +68,7 @@ const AuthMedia: React.FC<AuthMediaProps> = ({ src, alt = '', sx, style, classNa
         createdUrl = URL.createObjectURL(blob);
         setObjectUrl(createdUrl);
       } catch {
-        // 폴백: 쿼리 토큰 URL (구형 프록시·직접 링크)
-        if (!cancelled) {
-          setObjectUrl(getUploadUrl(raw));
-        }
+        if (!cancelled) setFailed(true);
       }
     };
 

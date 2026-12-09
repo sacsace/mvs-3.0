@@ -92,7 +92,7 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import { accountingService, companyService, partnerService, userService, workAssigneeListService } from '../../services/api';
 import { useReferenceDataStore } from '../../store/referenceDataStore';
 import { resolveRegisteredStateCodeFromCompanyLike } from '../HR/payroll/indianProfessionalTax';
-import { getUploadUrl, downloadUploadFile, fetchUploadObjectUrl } from '../../utils/uploadUrl';
+import { getExpenseAttachmentUrl, downloadUploadFile, fetchUploadObjectUrl } from '../../utils/uploadUrl';
 import AuthMedia from '../../components/Common/AuthMedia';
 import TdsReferenceInput from './TdsReferenceInput';
 import type { TdsReference } from './tdsReference';
@@ -141,7 +141,8 @@ const getReceiptDisplayName = (filePath: string): string => {
   // 레거시 timestamp_원본명
   else display = base.replace(/^\d+_/, '') || base;
   if (String(filePath || '').includes('expense-remittance-proofs')) {
-    return stripFileExtensionForDisplay(display);
+    const stem = stripFileExtensionForDisplay(display);
+    return /^\d{8}_RT /.test(stem) ? stem.replace(/_[0-9a-f]{8}-[0-9a-f]{4}$/i, '') : stem;
   }
   return display;
 };
@@ -2698,6 +2699,7 @@ const ExpenseApproval: React.FC = () => {
   const expensePdfRef = useRef<HTMLDivElement | null>(null);
   const [pdfDownloading, setPdfDownloading] = useState(false);
   const [selectedPdfIds, setSelectedPdfIds] = useState<Set<number>>(() => new Set());
+  const pdfSelectionAnchor = useRef<number | null>(null);
   const [pdfBatchProgress, setPdfBatchProgress] = useState<{ current: number; total: number } | null>(null);
   const [pdfBatchCompany, setPdfBatchCompany] = useState<{ name: string; logo: string; address: string; gst: string; gstState: string } | null>(null);
   const [viewMode, setViewMode] = useState<'list' | 'view' | 'create' | 'edit'>('list');
@@ -4263,7 +4265,7 @@ const ExpenseApproval: React.FC = () => {
 
   const qrUrl = useMemo(() => {
     if (!qrToken) return '';
-    return `${window.location.origin}/expense-receipt-upload?token=${qrToken}`;
+    return `${window.location.origin}/expense-receipt-upload#${new URLSearchParams({ token: qrToken })}`;
   }, [qrToken]);
 
   useEffect(() => {
@@ -5263,23 +5265,18 @@ const ExpenseApproval: React.FC = () => {
     const draft = stripCorporateSuffixFromFilename(
       String(previewDownloadName || '')
         .replace(/[\\/:*?"<>|]/g, '_')
+        .replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g, '')
         .replace(/\s+/g, ' ')
         .trim()
     );
     if (!draft) return original;
-    const withoutExt = draft.replace(/\.[^.]+$/, '').trim() || draft;
+    const withoutExt = draft.replace(/\.[^.]+$/, '').trim().slice(0, 100).trim() || draft;
     return ext ? `${withoutExt}.${ext}` : withoutExt;
   }, [previewAttachment, previewDownloadName]);
 
+  const attachmentExpenseId = viewMode === 'create' ? draftId : selectedExpense?.id;
   useEffect(() => {
-    if (!previewAttachment || isImageReceipt(previewAttachment)) {
-      setPreviewBlobUrl('');
-      setPreviewLoading(false);
-      setPreviewLoadError(false);
-      return;
-    }
-
-    if (!isPdfReceipt(previewAttachment)) {
+    if (!previewAttachment) {
       setPreviewBlobUrl('');
       setPreviewLoading(false);
       setPreviewLoadError(false);
@@ -5288,14 +5285,17 @@ const ExpenseApproval: React.FC = () => {
 
     let cancelled = false;
     let objectUrl = '';
+    const controller = new AbortController();
     setPreviewLoading(true);
     setPreviewLoadError(false);
     setPreviewBlobUrl('');
 
     void (async () => {
       try {
-        const url = await fetchUploadObjectUrl(previewAttachment, {
-          forceMime: 'application/pdf',
+        const attachmentUrl = getExpenseAttachmentUrl(attachmentExpenseId, previewAttachment);
+        const url = await fetchUploadObjectUrl(attachmentUrl, {
+          forceMime: isPdfReceipt(previewAttachment) ? 'application/pdf' : undefined,
+          signal: controller.signal,
         });
         if (cancelled) {
           URL.revokeObjectURL(url);
@@ -5315,9 +5315,10 @@ const ExpenseApproval: React.FC = () => {
 
     return () => {
       cancelled = true;
+      controller.abort();
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [previewAttachment]);
+  }, [previewAttachment, attachmentExpenseId]);
 
   const handleDeleteReceipt = async (file: ExpenseAttachment) => {
     if (file.path.includes('expense-remittance-proofs')) return;
@@ -5365,7 +5366,6 @@ const ExpenseApproval: React.FC = () => {
     >
       {normalizeExpenseAttachments(files).map((file, index) => {
         const displayName = getReceiptDisplayName(file.path);
-        const image = isImageReceipt(file.path);
         const typeLabel =
           options?.typeLabel ||
           (file.invoiceType === 'proforma'
@@ -5458,19 +5458,7 @@ const ExpenseApproval: React.FC = () => {
                 alignItems: 'center',
                 justifyContent: 'center' }}
             >
-              {image ? (
-                <AuthMedia
-                  src={file.path}
-                  alt={displayName}
-                  sx={{
-                    width: '100%',
-                    height: '100%',
-                    objectFit: 'cover',
-                    display: 'block' }}
-                />
-              ) : (
-                <FileIcon sx={{ fontSize: 20, color: 'text.secondary' }} />
-              )}
+              <FileIcon sx={{ fontSize: 20, color: 'text.secondary' }} />
               {showTypeBadge ? (
                 <Box
                   sx={{
@@ -6484,6 +6472,7 @@ const ExpenseApproval: React.FC = () => {
 
   const selectedPdfExpenses = displayedExpenses.filter(expense => selectedPdfIds.has(expense.id));
   const selectFilteredExpensePdfs = (invert: boolean) => {
+    pdfSelectionAnchor.current = null;
     setSelectedPdfIds(previous => {
       const next = new Set(previous);
       for (const { id } of displayedExpenses) {
@@ -6493,7 +6482,17 @@ const ExpenseApproval: React.FC = () => {
       return next;
     });
   };
-  const toggleExpensePdfSelection = (id: number, checked: boolean) => {
+  const toggleExpensePdfSelection = (id: number, checked: boolean, shiftKey: boolean) => {
+    const anchorIndex = shiftKey
+      ? visibleExpenses.findIndex(expense => expense.id === pdfSelectionAnchor.current)
+      : -1;
+    if (anchorIndex >= 0) {
+      const endIndex = visibleExpenses.findIndex(expense => expense.id === id);
+      const range = visibleExpenses.slice(Math.min(anchorIndex, endIndex), Math.max(anchorIndex, endIndex) + 1);
+      setSelectedPdfIds(previous => new Set([...previous, ...range.map(expense => expense.id)]));
+      return;
+    }
+    pdfSelectionAnchor.current = id;
     setSelectedPdfIds(previous => {
       const next = new Set(previous);
       if (checked) next.add(id);
@@ -6506,7 +6505,9 @@ const ExpenseApproval: React.FC = () => {
       size="small"
       checked={selectedPdfIds.has(expense.id)}
       onClick={event => event.stopPropagation()}
-      onChange={(_, checked) => toggleExpensePdfSelection(expense.id, checked)}
+      onChange={(event, checked) => toggleExpensePdfSelection(
+        expense.id, checked, 'shiftKey' in event.nativeEvent && event.nativeEvent.shiftKey === true
+      )}
       inputProps={{ 'aria-label': `${i18n.language.startsWith('ko') ? 'PDF 다운로드 선택' : 'Select for PDF download'}: ${expense.title || expense.expenseId}` }}
     />
   );
@@ -6809,10 +6810,10 @@ const ExpenseApproval: React.FC = () => {
         />
       </DialogTitle>
       <DialogContent dividers sx={{ p: 0, bgcolor: '#F1F5F9', minHeight: { xs: 320, sm: 480 } }}>
-        {previewAttachment && isImageReceipt(previewAttachment) ? (
+        {previewAttachment && isImageReceipt(previewAttachment) && previewBlobUrl ? (
           <Box sx={{ display: 'flex', justifyContent: 'center', p: 1 }}>
             <AuthMedia
-              src={previewAttachment}
+              src={previewBlobUrl}
               alt={previewDownloadName || getReceiptDisplayName(previewAttachment)}
               sx={{ maxWidth: '100%', maxHeight: '75vh', objectFit: 'contain' }}
             />
@@ -6875,8 +6876,9 @@ const ExpenseApproval: React.FC = () => {
             <Button
               variant="outlined"
               startIcon={<DownloadIcon fontSize="small" />}
+              disabled={!previewBlobUrl}
               onClick={() => {
-                void downloadUploadFile(previewAttachment, resolvePreviewDownloadName());
+                void downloadUploadFile(previewBlobUrl, resolvePreviewDownloadName());
               }}
               sx={mvsBodyOutlinedBtnSx}
             >
@@ -6885,9 +6887,9 @@ const ExpenseApproval: React.FC = () => {
             <Button
               variant="outlined"
               startIcon={<OpenInNewIcon fontSize="small" />}
+              disabled={!previewBlobUrl || !(isImageReceipt(previewAttachment) || isPdfReceipt(previewAttachment))}
               onClick={() => {
-                const url = previewBlobUrl || getUploadUrl(previewAttachment);
-                if (url) window.open(url, '_blank', 'noopener,noreferrer');
+                window.open(previewBlobUrl, '_blank', 'noopener,noreferrer');
               }}
               sx={mvsBodyOutlinedBtnSx}
             >
