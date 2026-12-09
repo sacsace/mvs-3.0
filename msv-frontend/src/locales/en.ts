@@ -1805,6 +1805,15 @@ export default {
       noPermission: 'Only administrators (root/admin) can use this feature.'
     },
     payrollManagement: {
+      attendanceDetails: {
+        title: 'Attendance for the payroll month',
+        open: 'View attendance',
+        date: 'Date',
+        status: 'Status',
+        hours: 'Hours worked',
+        noRecord: 'No record',
+        loadFailed: 'Could not load the attendance records.',
+      },
       title: 'Payroll Management',
       company: 'Company',
       searchCompany: 'Search company',
@@ -5775,6 +5784,7 @@ export default {
         receiptQr: 'Upload receipt from phone',
         receiptQrLoading: 'Generating QR…',
         receiptUpload: 'Attach files',
+        receiptPaste: 'Paste an image (Ctrl+V)',
         receiptUploading: 'Uploading…',
         receiptClickToView: 'Click to view',
         receiptDelete: 'Remove attachment',

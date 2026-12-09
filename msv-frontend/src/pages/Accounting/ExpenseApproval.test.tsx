@@ -1,11 +1,16 @@
-import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { accountingService, companyService, partnerService } from '../../services/api';
 import { showWarningPopup } from '../../utils/errorHandler';
 import ExpenseApproval from './ExpenseApproval';
 
 jest.mock('../../services/api', () => ({
-  accountingService: { getExpenseReports: jest.fn() },
+  accountingService: {
+    getExpenseReports: jest.fn(),
+    createExpenseReport: jest.fn(),
+    updateExpenseReport: jest.fn(),
+    uploadExpenseReceiptById: jest.fn(),
+  },
   companyService: { getCompanies: jest.fn(), getCompanyGstNumbers: async () => null },
   partnerService: { getPartners: jest.fn().mockResolvedValue([]) },
   workAssigneeListService: { getMyScope: async () => null },
@@ -14,6 +19,33 @@ jest.mock('../../utils/errorHandler', () => ({ showWarningPopup: jest.fn() }));
 jest.mock('../../store', () => {
   const user = { id: 1, role: 'root', company_id: 10, tenant_id: 1 };
   return { useStore: () => ({ user }), useMenuStore: () => ({ menus: [] }) };
+});
+
+beforeEach(() => {
+  (accountingService.createExpenseReport as jest.Mock).mockReset().mockResolvedValue({ success: true, data: { id: 99 } });
+  (accountingService.updateExpenseReport as jest.Mock).mockReset().mockResolvedValue({ success: true, data: { id: 99 } });
+  (accountingService.uploadExpenseReceiptById as jest.Mock).mockReset();
+});
+
+test('uploads a pasted receipt image to the current draft using the selected invoice type', async () => {
+  (companyService.getCompanies as jest.Mock).mockResolvedValue([{ id: 20, name: 'Minsub Ventures' }]);
+  (accountingService.getExpenseReports as jest.Mock).mockResolvedValue({ success: true, data: [] });
+  (accountingService.uploadExpenseReceiptById as jest.Mock).mockResolvedValue({
+    success: true, data: { id: 99, attachments: [] },
+  });
+
+  render(<MemoryRouter><ExpenseApproval /></MemoryRouter>);
+  fireEvent.click(await screen.findByRole('button', { name: 'expenseApproval.actions.requestExpense' }));
+  const pasteField = await screen.findByRole('textbox', { name: 'expenseApproval.voucher.receiptPaste' });
+  fireEvent.click(screen.getByRole('radio', { name: 'expenseApproval.voucher.invoiceTypeProforma' }));
+  const file = new File(['receipt'], 'clipboard.png', { type: 'image/png' });
+  fireEvent.paste(pasteField, {
+    clipboardData: { files: [], items: [{ kind: 'file', type: 'image/png', getAsFile: () => file }] },
+  });
+
+  await waitFor(() => expect(accountingService.uploadExpenseReceiptById).toHaveBeenCalledWith(
+    99, [expect.objectContaining({ type: 'image/png' })], 'proforma'
+  ));
 });
 jest.mock('../../store/referenceDataStore', () => ({
   useReferenceDataStore: {
@@ -122,7 +154,9 @@ test('requires all four payout account fields when submitting a general voucher'
     expect(input).toBeRequired();
     fireEvent.change(input, { target: { value } });
   }
-  fireEvent.click(screen.getByRole('button', { name: 'expenseApproval.voucher.create' }));
+  const submit = screen.getByRole('button', { name: 'expenseApproval.voucher.create' });
+  await waitFor(() => expect(submit).toBeEnabled());
+  fireEvent.click(submit);
   expect(await screen.findByText('expenseApproval.errors.payoutAccountRequired')).toBeInTheDocument();
 });
 

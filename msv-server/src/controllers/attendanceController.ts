@@ -120,7 +120,7 @@ const calculateWorkHours = (checkIn: string | Date | null, checkOut: string | Da
   return parseFloat((diffMs / (1000 * 60 * 60)).toFixed(2));
 };
 
-const attachLocalTimes = (attendance: any) => {
+export const attachLocalTimes = (attendance: any) => {
   if (!attendance) return attendance;
   const data = attendance.toJSON ? attendance.toJSON() : attendance;
   const normalizedCheckIn = normalizeTimestamp(data.check_in);

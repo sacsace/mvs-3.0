@@ -2,6 +2,7 @@ import { Router } from 'express';
 import {
   getPayrolls,
   getPayroll,
+  getPayrollAttendance,
   createPayroll,
   bulkGeneratePayrolls,
   previewBulkPayrollGeneration,
@@ -284,6 +285,7 @@ router.post(
   bulkGeneratePayrolls
 );
 router.get('/payrolls/:id', getPayroll);
+router.get('/payrolls/:id/attendance', getPayrollAttendance);
 router.post(
   '/payrolls/:id/send-payslip',
   restrictAuditToReadOnly,

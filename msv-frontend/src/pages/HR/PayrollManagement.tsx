@@ -61,6 +61,7 @@ import PayrollExcelGrid, {
   type PayrollGridRow,
 } from './PayrollExcelGrid';
 import PayrollPayslipDialog from './PayrollPayslipDialog';
+import PayrollAttendanceDialog from './PayrollAttendanceDialog';
 import PayrollSendPayslipsDialog from './PayrollSendPayslipsDialog';
 import { loadPayrollColumnPrefs } from './payroll/payrollColumnPrefs';
 import { loadPayrollSalaryRatios } from './payroll/payrollSalaryRatios';
@@ -165,6 +166,8 @@ const PayrollManagement: React.FC<PayrollManagementProps> = ({ payslipSendOnly =
   const payMonthInputLang = String(payMonthLocale).toLowerCase().startsWith('ko') ? 'ko-KR' : 'en-US';
   const user = useStore((s) => s.user);
   const isRoot = useStore((s) => s.user?.role === 'root');
+  const canViewAttendance = useStore((s) => ['root', 'admin', 'audit'].includes(s.user?.role ?? ''));
+  const [attendanceRow, setAttendanceRow] = useState<PayrollGridRow | null>(null);
   const canSelectCompany = useStore((s) => s.user?.role === 'root' || s.user?.role === 'audit');
   const menuFlags = useMenuRoutePermissionFlags(
     payslipSendOnly ? PAYSLIP_SEND_MENU_ROUTES : PAYROLL_MENU_ROUTES
@@ -1769,6 +1772,7 @@ const PayrollManagement: React.FC<PayrollManagementProps> = ({ payslipSendOnly =
                 onError={(msg) => setError(msg ?? '')}
                 onSuccess={setSuccess}
                 onOpenPayslip={handleOpenPayslip}
+                onOpenAttendance={!payslipSendOnly && menuFlags.canRead && canViewAttendance ? setAttendanceRow : undefined}
                 lockedPeriods={lockedPeriods}
                 isRoot={isRoot}
                 allowCellEdit={!payslipSendOnly && !menuFlags.menusLoading && menuFlags.canMutate}
@@ -1789,6 +1793,14 @@ const PayrollManagement: React.FC<PayrollManagementProps> = ({ payslipSendOnly =
       </Box>
       )}
 
+      {attendanceRow && canViewAttendance && (
+        <PayrollAttendanceDialog
+          key={attendanceRow.id}
+          row={attendanceRow}
+          companyId={effectiveCompanyId}
+          onClose={() => setAttendanceRow(null)}
+        />
+      )}
       <PayrollPayslipDialog
         open={payslipOpen}
         row={payslipRow}

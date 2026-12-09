@@ -1,6 +1,27 @@
 import { api } from '../client';
 
+export type PayrollAttendanceDetails = {
+  period: string;
+  start: string;
+  end: string;
+  records: Array<{
+    id: number;
+    date: string;
+    status: string;
+    check_in_display?: string | null;
+    check_out_display?: string | null;
+    work_hours?: number | string | null;
+  }>;
+};
+
 export const hrService = {
+  getPayrollAttendance: async (id: number, companyId?: string | number | null) => {
+    const response = await api.get<{ success: boolean; data?: PayrollAttendanceDetails }>(
+      `/hr/payrolls/${id}/attendance`,
+      { params: { company_id: companyId || undefined }, headers: { 'x-skip-error-popup': 'true' } }
+    );
+    return response.data;
+  },
   // 급여 목록 조회
   getPayrolls: async (params?: any) => {
     const response = await api.get('/hr/payrolls', { params });

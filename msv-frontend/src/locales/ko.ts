@@ -1935,6 +1935,15 @@ export default {
       noPermission: '이 기능은 관리자(root/admin)만 사용할 수 있습니다.'
     },
     payrollManagement: {
+      attendanceDetails: {
+        title: '급여월 출퇴근 기록',
+        open: '출퇴근 기록 보기',
+        date: '날짜',
+        status: '상태',
+        hours: '근무시간',
+        noRecord: '기록 없음',
+        loadFailed: '출퇴근 기록을 불러오지 못했습니다.',
+      },
       title: '급여 관리',
       company: '회사',
       searchCompany: '회사명 검색',
@@ -5900,6 +5909,7 @@ export default {
         receiptQr: '휴대폰으로 영수증 올리기',
         receiptQrLoading: 'QR 생성 중...',
         receiptUpload: '파일 첨부',
+        receiptPaste: '이미지 붙여넣기 (Ctrl+V)',
         receiptUploading: '업로드 중...',
         receiptClickToView: '클릭하여 확인',
         receiptDelete: '첨부 삭제',

@@ -2877,6 +2877,7 @@ const ExpenseApproval: React.FC = () => {
   const autoSaveSkipUntilRef = useRef(0);
   const inputRefs = useRef<Record<string, HTMLInputElement | HTMLTextAreaElement | null>>({});
   const [uploadingReceipts, setUploadingReceipts] = useState(false);
+  const receiptUploadInFlight = useRef(false);
   const [deleteTargetId, setDeleteTargetId] = useState<number | null>(null);
   const [reasonDialogOpen, setReasonDialogOpen] = useState(false);
   const [reasonDialogType, setReasonDialogType] = useState<
@@ -4758,7 +4759,7 @@ const ExpenseApproval: React.FC = () => {
   };
 
   const handleSaveExpense = async (editReason?: string) => {
-    if (saving || submitInFlightRef.current) return;
+    if (saving || submitInFlightRef.current || receiptUploadInFlight.current) return;
     if (warnIfDuplicateNewPartner()) return;
     if (autoSaveTimerRef.current) {
       clearTimeout(autoSaveTimerRef.current);
@@ -5529,10 +5530,10 @@ const ExpenseApproval: React.FC = () => {
     </Box>
   );
 
-  const handleUploadReceipts = async (files: FileList | null) => {
+  const handleUploadReceipts = async (files: FileList | File[] | null, invoiceType = receiptInvoiceType) => {
     // FileList는 input value 초기화 시 같이 비워지므로 즉시 스냅샷
     const selectedFiles = files && files.length > 0 ? Array.from(files) : [];
-    if (selectedFiles.length === 0) return;
+    if (selectedFiles.length === 0 || receiptUploadInFlight.current) return;
     const activeFormType =
       viewMode === 'view' || viewMode === 'edit'
         ? resolveExpenseFormType(selectedExpense?.itemMeta)
@@ -5541,17 +5542,9 @@ const ExpenseApproval: React.FC = () => {
       setError(t('expenseApproval.errors.statutoryAttachmentNotAllowed'));
       return;
     }
-    const invoiceTypeForUpload: ExpenseInvoiceType = receiptInvoiceType;
-    if (!receiptInvoiceType) {
+    const invoiceTypeForUpload: ExpenseInvoiceType = invoiceType;
+    if (!invoiceTypeForUpload) {
       setError(t('expenseApproval.errors.invoiceTypeRequired'));
-      return;
-    }
-    const activeExpenseId =
-      viewMode === 'edit' || viewMode === 'view'
-        ? selectedExpense?.id ?? null
-        : await ensureDraftReady();
-    if (!activeExpenseId) {
-      setError(t('expenseApproval.errors.draftNotReady'));
       return;
     }
     const wasAwaitingTaxInvoice =
@@ -5575,8 +5568,16 @@ const ExpenseApproval: React.FC = () => {
       setError(t('expenseApproval.errors.taxInvoiceAlreadyAttached'));
       return;
     }
+    receiptUploadInFlight.current = true;
+    setUploadingReceipts(true);
     try {
-      setUploadingReceipts(true);
+      const activeExpenseId = viewMode === 'edit' || viewMode === 'view'
+        ? selectedExpense?.id ?? null
+        : await ensureDraftReady();
+      if (!activeExpenseId) {
+        setError(t('expenseApproval.errors.draftNotReady'));
+        return;
+      }
       const companyLabel =
         String(
           (voucherData as any).partnerName ||
@@ -5662,9 +5663,32 @@ const ExpenseApproval: React.FC = () => {
         )
       );
     } finally {
+      receiptUploadInFlight.current = false;
       setUploadingReceipts(false);
     }
   };
+
+  const renderReceiptPasteField = (invoiceType?: ExpenseInvoiceType) => (
+    <TextField
+      size="small"
+      value=""
+      onChange={(event) => event.preventDefault()}
+      disabled={uploadingReceipts}
+      placeholder={t('expenseApproval.voucher.receiptPaste')}
+      inputProps={{ 'aria-label': t('expenseApproval.voucher.receiptPaste') }}
+      onPaste={(event) => {
+        const clipboard = event.clipboardData;
+        const images = Array.from(clipboard.files).filter((file) => file.type.startsWith('image/'));
+        const files = images.length ? images : Array.from(clipboard.items)
+          .filter((item) => item.kind === 'file' && item.type.startsWith('image/'))
+          .map((item) => item.getAsFile())
+          .filter((file): file is File => file !== null);
+        event.preventDefault();
+        if (files.length) void handleUploadReceipts(files, invoiceType);
+      }}
+      sx={{ width: { xs: '100%', sm: 260 } }}
+    />
+  );
 
   const handleDeleteExpense = (expense: ExpenseApprovalItem) => {
     if (!canDeleteExpense(expense) || !deleteGuard.guard()) return;
@@ -9649,6 +9673,7 @@ const ExpenseApproval: React.FC = () => {
                     }}
                   />
                 </Button>
+                {renderReceiptPasteField()}
                 <Button variant="outlined" startIcon={<RefreshIcon />} onClick={loadExpenseData} sx={{ textTransform: 'none', borderRadius: '8px' }}>
                   {t('expenseApproval.voucher.refresh')}
                 </Button>
@@ -9679,7 +9704,7 @@ const ExpenseApproval: React.FC = () => {
                 variant="contained"
                 disableElevation
                 onClick={() => void handleSaveExpense()}
-                disabled={saving || isInitializingDraft || (isEdit ? editGuard.disabled : createGuard.disabled)}
+                disabled={saving || isInitializingDraft || uploadingReceipts || (isEdit ? editGuard.disabled : createGuard.disabled)}
                 sx={mvsBodyPrimaryBtnSx}
               >
                 {saving
@@ -11328,11 +11353,12 @@ const ExpenseApproval: React.FC = () => {
                         accept="image/*,application/pdf"
                         onChange={(e) => {
                           if (taxOnlyUpload) setReceiptInvoiceType('tax');
-                          void handleUploadReceipts(e.target.files);
+                          void handleUploadReceipts(e.target.files, taxOnlyUpload ? 'tax' : undefined);
                           e.target.value = '';
                         }}
                       />
                     </Button>
+                    <Box sx={{ mt: 1 }}>{renderReceiptPasteField(taxOnlyUpload ? 'tax' : undefined)}</Box>
                       </Box>
                 );
               })()}

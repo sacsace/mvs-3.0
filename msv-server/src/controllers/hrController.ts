@@ -9,7 +9,9 @@ import {
   CompanyGstNumber,
   PayslipDelivery,
   Approval,
+  Attendance,
 } from '../models';
+import { attachLocalTimes } from './attendanceController';
 import { Op, Sequelize, type Transaction } from 'sequelize';
 import sequelize from '../config/database';
 import fs from 'fs';
@@ -349,6 +351,49 @@ export const getPayroll = async (req: RequestWithUser, res: Response) => {
   } catch (error) {
     console.error('급여 상세 조회 오류:', error);
     res.status(500).json({ success: false, message: '서버 오류가 발생했습니다.' });
+  }
+};
+
+// 급여 행에 연결된 직원의 근태만 조회한다.
+export const getPayrollAttendance = async (req: RequestWithUser, res: Response) => {
+  try {
+    const { tenantId, companyId, userRole } = resolvePayrollScope(req);
+    if (!userRole || !['root', 'admin', 'audit'].includes(userRole)) {
+      return res.status(403).json({ success: false, message: '근태를 조회할 권한이 없습니다.' });
+    }
+    if (companyId == null) {
+      return res.status(400).json({ success: false, message: '급여를 조회할 회사를 선택해 주세요.' });
+    }
+    const id = Number(req.params.id);
+    if (!Number.isSafeInteger(id) || id <= 0) {
+      return res.status(400).json({ success: false, message: '유효한 급여 번호가 필요합니다.' });
+    }
+    const payroll = await Payroll.findOne({
+      where: { id, company_id: companyId, ...(tenantId != null && { tenant_id: tenantId }), is_active: true },
+      attributes: ['tenant_id', 'company_id', 'employee_id', 'payroll_period'],
+    });
+    if (!payroll) {
+      return res.status(404).json({ success: false, message: '급여 정보를 찾을 수 없습니다.' });
+    }
+    const period = normalizePayrollPeriodInput(payroll.payroll_period);
+    const bounds = period && parsePayrollPeriod(period);
+    if (!bounds) return res.status(400).json({ success: false, message: '급여월을 확인할 수 없습니다.' });
+
+    const records = await Attendance.findAll({
+      where: {
+        tenant_id: payroll.tenant_id,
+        company_id: payroll.company_id,
+        user_id: payroll.employee_id,
+        date: { [Op.between]: [bounds.start, bounds.end] },
+        is_active: true,
+      },
+      attributes: ['id', 'date', 'status', 'work_hours', 'check_in', 'check_out', 'check_in_client_time', 'check_out_client_time'],
+      order: [['date', 'ASC'], ['check_in', 'ASC'], ['id', 'ASC']],
+    });
+    res.json({ success: true, data: { period, start: bounds.start, end: bounds.end, records: records.map(attachLocalTimes) } });
+  } catch (error) {
+    console.error('급여 근태 조회 오류:', error);
+    res.status(500).json({ success: false, message: '근태 목록을 불러오지 못했습니다.' });
   }
 };
 

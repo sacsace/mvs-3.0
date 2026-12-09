@@ -166,6 +166,7 @@ type PayrollTranslate = (key: string) => string;
 export type PayrollGridColumnsDeps = {
   t: PayrollTranslate;
   onOpenPayslip: (row: PayrollGridRow) => void;
+  onOpenAttendance?: (row: PayrollGridRow) => void;
   handleDeleteRow: (id: number) => void;
   lockedPeriods: Set<string>;
   isRoot: boolean;
@@ -183,6 +184,7 @@ export type PayrollGridColumnsDeps = {
 export function buildPayrollGridColumns({
   t,
   onOpenPayslip,
+  onOpenAttendance,
   handleDeleteRow,
   lockedPeriods,
   isRoot,
@@ -457,7 +459,26 @@ export function buildPayrollGridColumns({
       editable: allowCellEdit,
       headerClassName: 'payroll-col-days',
       cellClassName: 'payroll-col-days payroll-col-user-input',
-      ...unpaidLeaveEditProps
+      ...unpaidLeaveEditProps,
+      renderCell: onOpenAttendance ? (params) => (
+        <Link
+          component="button"
+          type="button"
+          color="inherit"
+          underline="hover"
+          tabIndex={params.hasFocus ? 0 : -1}
+          aria-label={`${t('payrollManagement.attendanceDetails.open')} (${params.row.employee_name})`}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter' || event.key === ' ') event.stopPropagation();
+          }}
+          onClick={(event) => {
+            event.stopPropagation();
+            onOpenAttendance(params.row);
+          }}
+        >
+          {formatUnpaidLeaveDisplay(params.value)}
+        </Link>
+      ) : undefined,
     }),
     colDef({
       field: 'days_worked',

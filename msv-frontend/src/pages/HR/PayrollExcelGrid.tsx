@@ -119,6 +119,7 @@ type Props = {
   onError: (msg: string | null) => void;
   onSuccess: (msg: string) => void;
   onOpenPayslip: (row: PayrollGridRow) => void;
+  onOpenAttendance?: (row: PayrollGridRow) => void;
   lockedPeriods?: Set<string>;
   isRoot?: boolean;
   allowCellEdit?: boolean;
@@ -145,6 +146,7 @@ const PayrollExcelGrid: React.FC<Props> = ({
   onError,
   onSuccess,
   onOpenPayslip,
+  onOpenAttendance,
   lockedPeriods = new Set(),
   isRoot = false,
   allowCellEdit = true,
@@ -522,6 +524,7 @@ const PayrollExcelGrid: React.FC<Props> = ({
       buildPayrollGridColumns({
         t,
         onOpenPayslip,
+        onOpenAttendance,
         handleDeleteRow,
         lockedPeriods,
         isRoot,
@@ -542,6 +545,7 @@ const PayrollExcelGrid: React.FC<Props> = ({
       isRoot,
       lockedPeriods,
       onOpenPayslip,
+      onOpenAttendance,
       prefs.customColumns,
       prefs.order,
       salaryRatios.parts,
