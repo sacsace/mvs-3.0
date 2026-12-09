@@ -1,7 +1,7 @@
 import React from 'react';
 import { GridColDef } from '@mui/x-data-grid';
-import { IconButton, Link, Tooltip, Typography } from '@mui/material';
-import { Delete as DeleteIcon } from '@mui/icons-material';
+import { IconButton, Link, Popover, Stack, Tooltip, Typography } from '@mui/material';
+import { Delete as DeleteIcon, History as HistoryIcon } from '@mui/icons-material';
 import type { PayrollGridRow } from './payrollGridTypes';
 import {
   computeTenureMonths,
@@ -30,6 +30,71 @@ import {
 } from './payrollSalaryRatios';
 
 const colDef = <T extends GridColDef<PayrollGridRow>>(col: T): T => col;
+
+function AdvanceDeductionCell({
+  row, tabIndex, finalized, labels,
+}: {
+  row: PayrollGridRow;
+  tabIndex: number;
+  finalized: boolean;
+  labels: { history: string; draft: string; amount: string; balance: string };
+}) {
+  const [anchor, setAnchor] = React.useState<HTMLButtonElement | null>(null);
+  const titleId = React.useId();
+  const amount = row.salary_advance_deduction ?? 0;
+  const installments = row.salary_advance_installments ?? [];
+  return (
+    <Stack direction="row" alignItems="center" justifyContent="center" spacing={0.25} sx={{ height: '100%' }}>
+      <span>{amount ? amount.toLocaleString() : '—'}</span>
+      {installments.length > 0 && (
+        <Tooltip title={labels.history}>
+          <IconButton
+            size="small"
+            tabIndex={tabIndex}
+            aria-label={labels.history}
+            aria-haspopup="dialog"
+            aria-expanded={Boolean(anchor)}
+            onKeyDown={event => {
+              if (event.key === 'Enter' || event.key === ' ') event.stopPropagation();
+            }}
+            onClick={event => {
+              event.stopPropagation();
+              setAnchor(event.currentTarget);
+            }}
+            sx={{ p: 0.5 }}
+          >
+            <HistoryIcon sx={{ fontSize: 16 }} />
+          </IconButton>
+        </Tooltip>
+      )}
+      {anchor && (
+        <Popover
+          open
+          anchorEl={anchor}
+          onClose={() => setAnchor(null)}
+          onClick={event => event.stopPropagation()}
+          anchorOrigin={{ vertical: 'bottom', horizontal: 'right' }}
+          transformOrigin={{ vertical: 'top', horizontal: 'right' }}
+          slotProps={{ paper: { role: 'dialog', 'aria-labelledby': titleId, sx: { p: 1.5 } } }}
+        >
+          <Typography id={titleId} variant="subtitle2">
+            {finalized ? labels.history : labels.draft} · {row.working_month}
+          </Typography>
+          <Stack component="ul" spacing={1} sx={{ listStyle: 'none', m: 0, mt: 1, p: 0 }}>
+            {installments.map((entry, index) => (
+              <Stack component="li" key={index} spacing={0.25}>
+                <Typography variant="body2" fontWeight={600}>{entry.voucher_no || '—'}</Typography>
+                <Typography variant="caption" color="text.secondary">
+                  {labels.amount} {entry.amount.toLocaleString()} INR · {labels.balance} {entry.remaining.toLocaleString()} INR
+                </Typography>
+              </Stack>
+            ))}
+          </Stack>
+        </Popover>
+      )}
+    </Stack>
+  );
+}
 
 function appendCellClass(
   existing: GridColDef<PayrollGridRow>['cellClassName'],
@@ -485,6 +550,29 @@ export function buildPayrollGridColumns({
       headerClassName: 'payroll-col-employee',
       cellClassName: 'payroll-col-employee payroll-col-center',
       ...numberEditProps
+    }),
+    colDef({
+      field: 'salary_advance_deduction',
+      headerName: t('payrollManagement.gridColumns.salaryAdvanceDeduction'),
+      minWidth: 110,
+      editable: allowCellEdit,
+      headerClassName: 'payroll-col-employee',
+      cellClassName: 'payroll-col-employee payroll-col-center',
+      ...numberEditProps,
+      valueParser: value => Number(String(value ?? '').replace(/,/g, '')),
+      renderCell: ({ row, tabIndex }) => (
+        <AdvanceDeductionCell
+          row={row}
+          tabIndex={tabIndex}
+          finalized={lockedPeriods.has(String(row.working_month ?? '').trim())}
+          labels={{
+            history: t('payrollManagement.gridColumns.advanceHistory'),
+            draft: t('payrollManagement.gridColumns.advanceDraft'),
+            amount: t('payrollManagement.gridColumns.advanceAmount'),
+            balance: t('payrollManagement.gridColumns.advanceRemaining'),
+          }}
+        />
+      )
     }),
     colDef({
       field: 'net_salary_payable',

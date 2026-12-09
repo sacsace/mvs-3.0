@@ -1,5 +1,42 @@
 import { api, API_BASE_URL, getAuthTokenFromStorage } from '../client';
 
+type PettyCashEntry = {
+  id: number;
+  kind: 'funding' | 'expense' | 'return';
+  date: string;
+  description: string;
+  amount: string | number;
+  receipt_type?: string | null;
+  funding_voucher_id?: number | null;
+  occurred_at?: string;
+  entry_key?: string;
+};
+
+export type PettyCashSpendingReport = {
+  start: string | null;
+  end: string;
+  total: number;
+  rows: Array<{ id: number; date: string; amount: string; description: string; hasReceipt: boolean }>;
+};
+
+function isPettyCashEntry(value: unknown): value is PettyCashEntry {
+  if (!value || typeof value !== 'object') return false;
+  const row = value as Partial<PettyCashEntry>;
+  return Number.isInteger(row.id) && (row.kind === 'funding' || row.kind === 'expense' || row.kind === 'return') &&
+    typeof row.date === 'string' && typeof row.description === 'string' &&
+    (typeof row.amount === 'number' || (typeof row.amount === 'string' && row.amount.trim() !== '')) &&
+    Number.isFinite(Number(row.amount));
+}
+
+function readPettyCashLedger(response: { success?: boolean; data?: unknown } | undefined) {
+  const ledger = response?.data as { balance?: unknown; entries?: unknown } | null | undefined;
+  if (response?.success !== true || typeof ledger?.balance !== 'number' || !Number.isFinite(ledger.balance) ||
+      !Array.isArray(ledger.entries) || !ledger.entries.every(isPettyCashEntry)) {
+    throw new Error('INVALID_PETTY_CASH_LEDGER_RESPONSE');
+  }
+  return { balance: ledger.balance, entries: ledger.entries as PettyCashEntry[] };
+}
+
 async function postMultipartFormData(path: string, formData: FormData, timeoutMs = 120000) {
   const token = getAuthTokenFromStorage();
   const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
@@ -180,7 +217,7 @@ export const accountingService = {
   // ?�보?�스 ??�� ?�인 ?�청 (직접 ??�� ?�님)
   deleteInvoice: async (
     id: number,
-    data: { approver_user_id: number; memo?: string }
+    data: { approver_user_id?: number; memo?: string }
   ) => {
     const response = await api.delete(`/accounting/invoices/${id}`, { data });
     return response.data;
@@ -193,21 +230,94 @@ export const accountingService = {
   },
 
   // 지출결?�서 목록 조회
-  getExpenseReports: async (params?: any) => {
-    const response = await api.get('/accounting/expenses', { params });
-    return response.data;
-  },
-
-  // 지출결의서 상세 조회
-  getExpenseReport: async (id: number, options?: { skipErrorPopup?: boolean }) => {
-    const response = await api.get(`/accounting/expenses/${id}`, {
+  getExpenseReports: async (params?: any, options?: { signal?: AbortSignal; skipErrorPopup?: boolean }) => {
+    const response = await api.get('/accounting/expenses', {
+      params,
+      signal: options?.signal,
       headers: options?.skipErrorPopup ? { 'x-skip-error-popup': 'true' } : undefined,
     });
     return response.data;
   },
 
-  addExpenseReportComment: async (id: number, comment: string, parentId?: number | null) => {
-    const payload: { comment: string; parentId?: number } = { comment };
+  getPettyCashLedger: async (company_id: number) => {
+    const response = await api.get('/accounting/petty-cash', {
+      params: { company_id }, headers: { 'x-skip-error-popup': 'true' },
+    });
+    return readPettyCashLedger(response.data);
+  },
+
+  getPettyCashSpendingReport: async (company_id: number): Promise<PettyCashSpendingReport> => {
+    const response = await api.get('/accounting/petty-cash/summary', {
+      params: { company_id }, headers: { 'x-skip-error-popup': 'true' },
+    });
+    const report = response.data?.data;
+    if (response.data?.success !== true || !Array.isArray(report?.rows) || typeof report.total !== 'number') {
+      throw new Error('INVALID_PETTY_CASH_SPENDING_REPORT');
+    }
+    return report;
+  },
+
+  addPettyCashExpense: async (company_id: number, expense: {
+    amount: number; description: string; spent_on: string; receipt?: File; receiptUploadId?: string; requestKey: string;
+    kind?: 'expense' | 'return';
+  }) => {
+    const form = new FormData();
+    form.append('company_id', String(company_id));
+    form.append('amount', String(expense.amount));
+    form.append('description', expense.description);
+    form.append('spent_on', expense.spent_on);
+    if (expense.kind) form.append('kind', expense.kind);
+    if (expense.receipt) form.append('receipt', expense.receipt);
+    if (expense.receiptUploadId) form.append('receipt_upload_id', expense.receiptUploadId);
+    form.append('request_key', expense.requestKey);
+    const response = await api.post('/accounting/petty-cash', form, {
+      headers: { 'x-skip-error-popup': 'true' },
+    });
+    return {
+      ...readPettyCashLedger(response.data),
+      fundingVoucherId: Number(response.data?.data?.fundingVoucherId) || null,
+    };
+  },
+
+  createPettyCashReceiptUpload: async (company_id: number): Promise<{ id: string; token: string; lanHost?: string }> => {
+    const response = await api.post('/accounting/petty-cash/receipt-uploads', { company_id }, {
+      headers: { 'x-skip-error-popup': 'true' },
+    });
+    return response.data.data;
+  },
+
+  checkPettyCashReceiptUpload: async (company_id: number, id: string): Promise<boolean> => {
+    const response = await api.get(`/accounting/petty-cash/receipt-uploads/${id}/status`, {
+      params: { company_id }, headers: { 'x-skip-error-popup': 'true' },
+    });
+    return response.data?.data?.ready === true;
+  },
+
+  uploadPettyCashReceipt: (token: string, file: File) => {
+    const form = new FormData();
+    form.append('token', token);
+    form.append('receipt', file);
+    return postMultipartFormData('/accounting/petty-cash/receipt-upload', form);
+  },
+
+  downloadPettyCashReceipt: async (company_id: number, id: number, voucher_id?: number): Promise<Blob> => {
+    const response = await api.get(`/accounting/petty-cash/${id}/receipt`, {
+      params: { company_id, voucher_id }, responseType: 'blob', headers: { 'x-skip-error-popup': 'true' },
+    });
+    return response.data;
+  },
+
+  // 지출결의서 상세 조회
+  getExpenseReport: async (id: number, options?: { skipErrorPopup?: boolean; preserveUnread?: boolean }) => {
+    const response = await api.get(`/accounting/expenses/${id}`, {
+      headers: options?.skipErrorPopup ? { 'x-skip-error-popup': 'true' } : undefined,
+      params: options?.preserveUnread ? { preserve_unread: 'true' } : undefined,
+    });
+    return response.data;
+  },
+
+  addExpenseReportComment: async (id: number, comment: string, parentId?: number | null, images?: string[]) => {
+    const payload: { comment: string; parentId?: number; images?: string[] } = { comment, images };
     if (parentId != null && Number.isFinite(parentId) && parentId > 0) {
       payload.parentId = parentId;
     }

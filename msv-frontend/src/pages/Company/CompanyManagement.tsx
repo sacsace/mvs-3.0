@@ -1,3 +1,4 @@
+import i18n from '../../locales/i18n';
 import React, { useState, useEffect, useMemo } from 'react';
 import {
   Box,
@@ -352,10 +353,10 @@ async function reloadCompaniesForUser(
     if (company) {
       return { companies: [transformCompanyFromApi(company)] };
     }
-    return { companies: [], error: '회사 정보를 불러오는데 실패했습니다.' };
+    return { companies: [], error: i18n.t('companyManagement.loadCompanyFailed') };
   }
 
-  return { companies: [], error: '회사 정보가 없습니다. 관리자에게 문의하세요.' };
+  return { companies: [], error: i18n.t('companyManagement.missingCompany') };
 }
 
 /** 서버 응답에서 실패 사유를 최대한 구체적으로 뽑아낸다 */
@@ -460,7 +461,7 @@ const CompanyManagement: React.FC = () => {
       setImagePreviews(prev => ({ ...prev, [field]: base64 }));
       setFormData(prev => ({ ...prev, [field]: base64 }));
     } catch {
-      setError('이미지 업로드 중 오류가 발생했습니다.');
+      setError(t('companyManagement.imageUploadFailed'));
     }
   };
 
@@ -496,11 +497,11 @@ const CompanyManagement: React.FC = () => {
       } catch (error: any) {
         // 인증 오류인 경우 특별 처리
         if (error.response?.status === 401 || error.response?.status === 403) {
-          const errorMessage = error.response?.data?.message || '인증 오류가 발생했습니다. 다시 로그인해주세요.';
+          const errorMessage = error.response?.data?.message || i18n.t('companyManagement.loginAgain');
           setError(errorMessage);
           // 로그아웃 처리는 API 인터셉터에서 처리됨
         } else {
-          const errorMessage = error.response?.data?.message || error.message || '회사 정보를 불러오는데 실패했습니다.';
+          const errorMessage = error.response?.data?.message || error.message || i18n.t('companyManagement.loadCompanyFailed');
           setError(errorMessage);
         }
         setCompanies([]);
@@ -685,7 +686,7 @@ const CompanyManagement: React.FC = () => {
     // 필수 항목 검증 (NOT NULL 제약조건이 있는 필드)
     // address는 DB에서 NOT NULL이므로 추가/수정 모두에서 필수 (phone은 선택)
     if (!formData.address || formData.address.trim() === '') {
-            setError('주소는 필수 입력 항목입니다.');
+            setError(t('companyManagement.addressRequired'));
       setLoading(false);
       return;
     }
@@ -694,14 +695,14 @@ const CompanyManagement: React.FC = () => {
     if (dialogMode === 'add') {
       // 회사명 검증
       if (!formData.name || formData.name.trim() === '') {
-                setError('회사명은 필수 입력 항목입니다.');
+                setError(t('companyManagement.nameRequired'));
         setLoading(false);
         return;
       }
 
       // 사업자등록번호 검증
       if (!formData.business_number || formData.business_number.trim() === '') {
-                setError('사업자등록번호는 필수 입력 항목입니다.');
+                setError(t('companyManagement.businessNumberRequired'));
         setLoading(false);
         return;
       }
@@ -719,12 +720,12 @@ const CompanyManagement: React.FC = () => {
                 
         const response = await api.post('/company', companyData);
                 if (response.data.success) {
-          const baseMsg = '회사가 성공적으로 등록되었습니다. MVS 시스템을 사용할 수 있습니다.';
+          const baseMsg = t('companyManagement.companyCreated');
           setSuccess(
             response.data.warning ? `${baseMsg} (주의: ${response.data.warning})` : baseMsg
           );
         } else {
-          setError(describeSaveFailure(response.data, '회사 등록에 실패했습니다.'));
+          setError(describeSaveFailure(response.data, t('companyManagement.createFailed')));
           setLoading(false);
           return;
         }
@@ -763,18 +764,21 @@ const CompanyManagement: React.FC = () => {
         
                 const response = await api.put(`/company/${selectedCompany.id}`, updateData);
                 if (response.data.success) {
-                    setSuccess('회사 정보가 성공적으로 수정되었습니다.');
+                    setSuccess(t('companyManagement.companyUpdated'));
           // 성공 시 다이얼로그 닫기
           setOpenDialog(false);
         } else {
           // 오류 메시지는 메인 페이지에 표시되도록 유지 (다이얼로그는 닫지 않음)
-          setError(describeSaveFailure(response.data, '회사 정보 수정에 실패했습니다.'));
+          setError(describeSaveFailure(response.data, t('companyManagement.updateFailed')));
           setLoading(false);
           return;
         }
       }
       
-      const { companies: nextCompanies, error: loadError } = await reloadCompaniesForUser(user, true);
+      useReferenceDataStore.getState().invalidateCompanies(
+        dialogMode === 'edit' && selectedCompany ? [selectedCompany.id] : undefined
+      );
+      const { companies: nextCompanies, error: loadError } = await reloadCompaniesForUser(user, false);
       if (loadError) {
         setError(loadError);
       }
@@ -787,7 +791,7 @@ const CompanyManagement: React.FC = () => {
     } catch (error: any) {
       const errorMessage = describeSaveFailure(
         error.response?.data,
-        error.message || '회사 저장 중 오류가 발생했습니다.'
+        error.message || t('companyManagement.saveFailed')
       );
       setError(errorMessage);
       // 오류 발생 시 다이얼로그는 닫지 않음 (사용자가 직접 닫도록)
@@ -814,16 +818,17 @@ const CompanyManagement: React.FC = () => {
 
           try {
             await api.delete(`/company/${id}`);
+            useReferenceDataStore.getState().invalidateCompanies([id]);
             removeCompaniesFromList([id]);
             setSuccess(t('companyManagement.companyDeleted'));
 
-            const { companies: nextCompanies, error: loadError } = await reloadCompaniesForUser(user, true);
+            const { companies: nextCompanies, error: loadError } = await reloadCompaniesForUser(user, false);
             if (loadError) {
               setError(loadError);
             }
             setCompanies(nextCompanies);
           } catch (error: any) {
-            setError(error.response?.data?.message || '회사 삭제 중 오류가 발생했습니다.');
+            setError(error.response?.data?.message || t('companyManagement.deleteFailed'));
           } finally {
             setLoading(false);
           }
@@ -848,17 +853,24 @@ const CompanyManagement: React.FC = () => {
           setSuccess('');
 
           try {
-            await Promise.all(idsToDelete.map((id) => api.delete(`/company/${id}`)));
-            removeCompaniesFromList(idsToDelete);
-            setSuccess(t('companyManagement.deleteSelectedSuccess', { count: idsToDelete.length }));
+            const results = await Promise.allSettled(idsToDelete.map((id) => api.delete(`/company/${id}`)));
+            const deletedIds = idsToDelete.filter((_, index) => results[index].status === 'fulfilled');
+            if (deletedIds.length > 0) {
+              useReferenceDataStore.getState().invalidateCompanies(deletedIds);
+              removeCompaniesFromList(deletedIds);
+              setSuccess(t('companyManagement.deleteSelectedSuccess', { count: deletedIds.length }));
+            }
 
-            const { companies: nextCompanies, error: loadError } = await reloadCompaniesForUser(user, true);
+            const failed = results.find((result) => result.status === 'rejected');
+            if (failed?.status === 'rejected') throw failed.reason;
+
+            const { companies: nextCompanies, error: loadError } = await reloadCompaniesForUser(user, false);
             if (loadError) {
               setError(loadError);
             }
             setCompanies(nextCompanies);
           } catch (error: any) {
-            setError(error.response?.data?.message || '회사 삭제 중 오류가 발생했습니다.');
+            setError(error.response?.data?.message || t('companyManagement.deleteFailed'));
           } finally {
             setLoading(false);
           }
@@ -967,10 +979,12 @@ const CompanyManagement: React.FC = () => {
 
   const companyColBaseSx = (key: string) => {
     const align = compColTableAlign(key);
+    const showOnMobile = key === 'select' || key === 'name' || key === 'actions';
     return {
-      width: compColWidthPct(key),
+      display: { xs: showOnMobile ? 'table-cell' : 'none', md: 'table-cell' },
+      width: { xs: key === 'name' ? 'auto' : 48, md: compColWidthPct(key) },
       minWidth: COMP_COL_MIN_WIDTH[key] ?? 0,
-      maxWidth: compColWidthPct(key),
+      maxWidth: { xs: 'none', md: compColWidthPct(key) },
       textAlign: align,
       verticalAlign: 'middle' as const,
       boxSizing: 'border-box' as const,
@@ -1144,7 +1158,7 @@ const CompanyManagement: React.FC = () => {
               </Typography>
             ) : null}
           </Box>
-          <IconButton size="small" tabIndex={-1} sx={{ flexShrink: 0, p: 0.35 }} aria-label={open ? '접기' : '펼치기'}>
+          <IconButton size="small" tabIndex={-1} sx={{ flexShrink: 0, p: 0.35 }} aria-label={open ? t('companyManagement.collapse') : t('companyManagement.expand')}>
             {open ? <ExpandLessIcon fontSize="small" /> : <ExpandMoreIcon fontSize="small" />}
           </IconButton>
         </Box>
@@ -1239,7 +1253,7 @@ const CompanyManagement: React.FC = () => {
                   startIcon={<UploadIcon />}
                   size="small"
                 >
-                  이미지 업로드
+                  {t('companyManagement.uploadImage')}
                 </Button>
               </label>
             </Box>
@@ -1304,7 +1318,7 @@ const CompanyManagement: React.FC = () => {
               <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
                 <Box>
                   <Typography variant="caption" sx={{ display: 'block', mb: 0.25, color: 'text.secondary', fontSize: '0.75rem' }}>
-                    <span style={{ color: 'red' }}>*</span> 회사명
+                    <span style={{ color: 'red' }}>*</span> {t('companyManagement.companyName')}
                   </Typography>
                   <TextField
                     fullWidth
@@ -1323,7 +1337,7 @@ const CompanyManagement: React.FC = () => {
                     }
                     required
                     disabled={dialogMode === 'view'}
-                    placeholder="회사명을 입력하세요"
+                    placeholder={t('companyManagement.companyNamePlaceholder')}
                     {...textFieldStyles}
                   />
                 </Box>
@@ -1331,7 +1345,7 @@ const CompanyManagement: React.FC = () => {
                 <Box sx={{ display: 'flex', gap: 1 }}>
                   <Box sx={{ flex: 1 }}>
                     <Typography variant="caption" sx={{ display: 'block', mb: 0.25, color: 'text.secondary', fontSize: '0.75rem' }}>
-                      <span style={{ color: 'red' }}>*</span> 사업자등록번호
+                      <span style={{ color: 'red' }}>*</span> {t('companyManagement.businessNumber')}
                     </Typography>
                     <TextField
                       fullWidth
@@ -1339,20 +1353,20 @@ const CompanyManagement: React.FC = () => {
                       onChange={(e) => setFormData({...formData, business_number: e.target.value})}
                       required
                       disabled={dialogMode === 'view'}
-                      placeholder="사업자등록번호를 입력하세요"
+                      placeholder={t('companyManagement.businessNumberPlaceholder')}
                       {...textFieldStyles}
                     />
                   </Box>
                   <Box sx={{ flex: 1 }}>
                     <Typography variant="caption" sx={{ display: 'block', mb: 0.25, color: 'text.secondary', fontSize: '0.75rem' }}>
-                      업종
+                      {t('companyManagement.industry')}
                     </Typography>
                     <TextField
                       fullWidth
                       value={formData.industry}
                       onChange={(e) => setFormData({...formData, industry: e.target.value})}
                       disabled={dialogMode === 'view'}
-                      placeholder="업종을 입력하세요"
+                      placeholder={t('companyManagement.industryPlaceholder')}
                       {...textFieldStyles}
                     />
                   </Box>
@@ -1360,14 +1374,14 @@ const CompanyManagement: React.FC = () => {
                 
                 <Box>
                   <Typography variant="caption" sx={{ display: 'block', mb: 0.25, color: 'text.secondary', fontSize: '0.75rem' }}>
-                    대표자명
+                    {t('companyManagement.representative')}
                   </Typography>
                   <TextField
                     fullWidth
                     value={formData.ceo_name}
                     onChange={(e) => setFormData({...formData, ceo_name: e.target.value})}
                     disabled={dialogMode === 'view'}
-                    placeholder="대표자명을 입력하세요"
+                    placeholder={t('companyManagement.representativePlaceholder')}
                     {...textFieldStyles}
                   />
                 </Box>
@@ -1380,20 +1394,20 @@ const CompanyManagement: React.FC = () => {
                 <Box sx={{ display: 'flex', gap: 1 }}>
                   <Box sx={{ flex: 1 }}>
                     <Typography variant="caption" sx={{ display: 'block', mb: 0.25, color: 'text.secondary', fontSize: '0.75rem' }}>
-                      전화번호
+                      {t('companyManagement.phone')}
                     </Typography>
                     <TextField
                       fullWidth
                       value={formData.phone}
                       onChange={(e) => setFormData({...formData, phone: e.target.value})}
                       disabled={dialogMode === 'view'}
-                      placeholder="전화번호를 입력하세요"
+                      placeholder={t('companyManagement.phonePlaceholder')}
                       {...textFieldStyles}
                     />
                   </Box>
                   <Box sx={{ flex: 1 }}>
                     <Typography variant="caption" sx={{ display: 'block', mb: 0.25, color: 'text.secondary', fontSize: '0.75rem' }}>
-                      이메일
+                      {t('companyManagement.email')}
                     </Typography>
                     <TextField
                       fullWidth
@@ -1401,7 +1415,7 @@ const CompanyManagement: React.FC = () => {
                       value={formData.email}
                       onChange={(e) => setFormData({...formData, email: e.target.value})}
                       disabled={dialogMode === 'view'}
-                      placeholder="이메일을 입력하세요"
+                      placeholder={t('companyManagement.emailPlaceholder')}
                       {...textFieldStyles}
                     />
                   </Box>
@@ -1409,14 +1423,14 @@ const CompanyManagement: React.FC = () => {
                 
                 <Box>
                   <Typography variant="caption" sx={{ display: 'block', mb: 0.25, color: 'text.secondary', fontSize: '0.75rem' }}>
-                    웹사이트
+                    {t('companyManagement.website')}
                   </Typography>
                   <TextField
                     fullWidth
                     value={formData.website}
                     onChange={(e) => setFormData({...formData, website: e.target.value})}
                     disabled={dialogMode === 'view'}
-                    placeholder="웹사이트를 입력하세요"
+                    placeholder={t('companyManagement.websitePlaceholder')}
                     {...textFieldStyles}
                   />
                 </Box>
@@ -1456,7 +1470,7 @@ const CompanyManagement: React.FC = () => {
           {/* 주소 입력창 (전체 너비) */}
           <Box>
             <Typography variant="caption" sx={{ display: 'block', mb: 0.25, color: 'text.secondary', fontSize: '0.75rem' }}>
-              주소 <span style={{ color: 'red' }}>*</span>
+              {t('companyManagement.address')} <span style={{ color: 'red' }}>*</span>
             </Typography>
             <TextField
               fullWidth
@@ -1464,9 +1478,9 @@ const CompanyManagement: React.FC = () => {
               value={formData.address}
               onChange={(e) => setFormData({...formData, address: e.target.value})}
               disabled={dialogMode === 'view'}
-              placeholder="주소를 입력하세요"
+              placeholder={t('companyManagement.addressPlaceholder')}
               error={!formData.address || formData.address.trim() === ''}
-              helperText={(!formData.address || formData.address.trim() === '') ? '주소는 필수 입력 항목입니다.' : ''}
+              helperText={(!formData.address || formData.address.trim() === '') ? t('companyManagement.addressRequired') : ''}
               {...textFieldStyles}
             />
           </Box>
@@ -1474,13 +1488,13 @@ const CompanyManagement: React.FC = () => {
           {/* 세금 및 등록 번호 정보 */}
           {renderCollapsibleSection(
             'tax',
-            '세금 및 등록 번호',
+            t('companyManagement.taxRegistration'),
             (
               <>
 {/* GST 번호 (최대 10개) */}
             <Box>
               <Typography variant="caption" sx={{ display: 'block', mb: 1, color: 'text.secondary', fontSize: '0.75rem' }}>
-                GST 번호 (최대 10개)
+                {t('companyManagement.gstNumberLimit')}
               </Typography>
               <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
                 {(() => {
@@ -1553,40 +1567,40 @@ const CompanyManagement: React.FC = () => {
             <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: 'repeat(3, 1fr)' }, gap: 1 }}>
               <Box>
                 <Typography variant="caption" sx={{ display: 'block', mb: 0.25, color: 'text.secondary', fontSize: '0.75rem' }}>
-                  MSME 번호
+                  {t('companyManagement.msmeNumber')}
                 </Typography>
                 <TextField
                   fullWidth
                   value={formData.msme_number || ''}
                   onChange={(e) => setFormData({...formData, msme_number: e.target.value})}
                   disabled={dialogMode === 'view'}
-                  placeholder="MSME 번호를 입력하세요"
+                  placeholder={t('companyManagement.msmeNumberPlaceholder')}
                   {...textFieldStyles}
                 />
               </Box>
               <Box>
                 <Typography variant="caption" sx={{ display: 'block', mb: 0.25, color: 'text.secondary', fontSize: '0.75rem' }}>
-                  IEC 번호
+                  {t('companyManagement.iecNumber')}
                 </Typography>
                 <TextField
                   fullWidth
                   value={formData.iec_number || ''}
                   onChange={(e) => setFormData({...formData, iec_number: e.target.value})}
                   disabled={dialogMode === 'view'}
-                  placeholder="IEC 번호를 입력하세요"
+                  placeholder={t('companyManagement.iecNumberPlaceholder')}
                   {...textFieldStyles}
                 />
               </Box>
               <Box>
                 <Typography variant="caption" sx={{ display: 'block', mb: 0.25, color: 'text.secondary', fontSize: '0.75rem' }}>
-                  PAN 번호
+                  {t('companyManagement.panNumber')}
                 </Typography>
                 <TextField
                   fullWidth
                   value={formData.pan_number || ''}
                   onChange={(e) => setFormData({...formData, pan_number: e.target.value})}
                   disabled={dialogMode === 'view'}
-                  placeholder="PAN 번호를 입력하세요"
+                  placeholder={t('companyManagement.panNumberPlaceholder')}
                   {...textFieldStyles}
                 />
               </Box>
@@ -1598,85 +1612,85 @@ const CompanyManagement: React.FC = () => {
           {/* 은행 정보 */}
           {renderCollapsibleSection(
             'bank',
-            '은행 정보',
+            t('companyManagement.bankDetails'),
             (
               <>
 <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: 'repeat(2, 1fr)' }, gap: 1 }}>
               <Box>
                 <Typography variant="caption" sx={{ display: 'block', mb: 0.25, color: 'text.secondary', fontSize: '0.75rem' }}>
-                  예금주
+                  {t('companyManagement.accountHolder')}
                 </Typography>
                 <TextField
                   fullWidth
                   value={formData.account_holder_name || ''}
                   onChange={(e) => setFormData({...formData, account_holder_name: e.target.value})}
                   disabled={dialogMode === 'view'}
-                  placeholder="예금주를 입력하세요"
+                  placeholder={t('companyManagement.accountHolderPlaceholder')}
                   {...textFieldStyles}
                 />
               </Box>
               <Box>
                 <Typography variant="caption" sx={{ display: 'block', mb: 0.25, color: 'text.secondary', fontSize: '0.75rem' }}>
-                  은행명
+                  {t('companyManagement.bankName')}
                 </Typography>
                 <TextField
                   fullWidth
                   value={formData.bank_name || ''}
                   onChange={(e) => setFormData({...formData, bank_name: e.target.value})}
                   disabled={dialogMode === 'view'}
-                  placeholder="은행명을 입력하세요"
+                  placeholder={t('companyManagement.bankNamePlaceholder')}
                   {...textFieldStyles}
                 />
               </Box>
               <Box>
                 <Typography variant="caption" sx={{ display: 'block', mb: 0.25, color: 'text.secondary', fontSize: '0.75rem' }}>
-                  계좌번호
+                  {t('companyManagement.accountNumber')}
                 </Typography>
                 <TextField
                   fullWidth
                   value={formData.account_number || ''}
                   onChange={(e) => setFormData({...formData, account_number: e.target.value})}
                   disabled={dialogMode === 'view'}
-                  placeholder="계좌번호를 입력하세요"
+                  placeholder={t('companyManagement.accountNumberPlaceholder')}
                   {...textFieldStyles}
                 />
               </Box>
               <Box>
                 <Typography variant="caption" sx={{ display: 'block', mb: 0.25, color: 'text.secondary', fontSize: '0.75rem' }}>
-                  IFSC 코드
+                  {t('companyManagement.ifscCode')}
                 </Typography>
                 <TextField
                   fullWidth
                   value={formData.ifsc_code || ''}
                   onChange={(e) => setFormData({...formData, ifsc_code: e.target.value})}
                   disabled={dialogMode === 'view'}
-                  placeholder="IFSC 코드를 입력하세요"
+                  placeholder={t('companyManagement.ifscCodePlaceholder')}
                   {...textFieldStyles}
                 />
               </Box>
               <Box>
                 <Typography variant="caption" sx={{ display: 'block', mb: 0.25, color: 'text.secondary', fontSize: '0.75rem' }}>
-                  SWIFT 코드
+                  {t('companyManagement.swiftCode')}
                 </Typography>
                 <TextField
                   fullWidth
                   value={formData.swift_code || ''}
                   onChange={(e) => setFormData({...formData, swift_code: e.target.value})}
                   disabled={dialogMode === 'view'}
-                  placeholder="SWIFT 코드를 입력하세요"
+                  placeholder={t('companyManagement.swiftCodePlaceholder')}
                   {...textFieldStyles}
                 />
               </Box>
               <Box sx={{ gridColumn: { xs: '1', sm: '1 / -1' } }}>
                 <Typography variant="caption" sx={{ display: 'block', mb: 0.25, color: 'text.secondary', fontSize: '0.75rem' }}>
-                  은행 주소
+                  {t('companyManagement.bankAddress')}
                 </Typography>
                 <TextField
                   fullWidth
                   value={formData.bank_address || ''}
                   onChange={(e) => setFormData({...formData, bank_address: e.target.value})}
                   disabled={dialogMode === 'view'}
-                  placeholder="은행 주소를 입력하세요"
+                  placeholder={t('companyManagement.bankAddressPlaceholder')}
                   {...textFieldStyles}
                 />
               </Box>
@@ -1977,13 +1991,13 @@ const CompanyManagement: React.FC = () => {
           {/* MVS 사용 기간 */}
           {renderCollapsibleSection(
             'mvs',
-            'MVS 사용 기간',
+            t('companyManagement.mvsUsagePeriod'),
             (
               <>
 <Box sx={{ display: 'flex', gap: 1 }}>
               <Box sx={{ flex: 1 }}>
                 <Typography variant="caption" sx={{ display: 'block', mb: 0.25, color: 'text.secondary', fontSize: '0.75rem' }}>
-                  MVS 사용 시작일
+                  {t('companyManagement.mvsStartDate')}
                 </Typography>
                 <TextField
                   fullWidth
@@ -1996,7 +2010,7 @@ const CompanyManagement: React.FC = () => {
               </Box>
               <Box sx={{ flex: 1 }}>
                 <Typography variant="caption" sx={{ display: 'block', mb: 0.25, color: 'text.secondary', fontSize: '0.75rem' }}>
-                  MVS 사용 종료일
+                  {t('companyManagement.mvsEndDate')}
                 </Typography>
                 <TextField
                   fullWidth
@@ -2015,13 +2029,13 @@ const CompanyManagement: React.FC = () => {
           {/* 하단: 이미지 정보 */}
           {renderCollapsibleSection(
             'images',
-            '회사 이미지 정보',
+            t('companyManagement.companyImages'),
             (
               <>
                 <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: 'repeat(3, 1fr)' }, gap: 2 }}>
-                  {renderImageUpload('company_logo', '회사 로고')}
-                  {renderImageUpload('company_seal', '회사 인장')}
-                  {renderImageUpload('ceo_signature', '대표자 서명')}
+                  {renderImageUpload('company_logo', t('companyManagement.companyLogo'))}
+                  {renderImageUpload('company_seal', t('companyManagement.companySeal'))}
+                  {renderImageUpload('ceo_signature', t('companyManagement.representativeSignature'))}
                 </Box>
               </>
             )
@@ -2048,7 +2062,7 @@ const CompanyManagement: React.FC = () => {
                 disabled={menuFlags.menusLoading || !menuFlags.canEdit}
                 sx={{ borderRadius: 2 }}
               >
-                수정
+                {t('companyManagement.edit')}
               </Button>
             </span>
           </Tooltip>
@@ -2423,14 +2437,26 @@ const CompanyManagement: React.FC = () => {
                               {String(company.name ?? '').charAt(0) || '?'}
                             </Avatar>
                             <Typography
-                              component="span"
+                              component={menuFlags.canRead && !menuFlags.menusLoading ? 'button' : 'span'}
+                              onClick={menuFlags.canRead && !menuFlags.menusLoading ? (event: React.MouseEvent<HTMLElement>) => {
+                                event.stopPropagation();
+                                handleView(company);
+                              } : undefined}
                               fontWeight={600}
-                              noWrap
                               title={company.name}
                               sx={{
                                 ...companyListTextSx,
                                 minWidth: 0,
                                 flex: 1,
+                                whiteSpace: { xs: 'normal', md: 'nowrap' },
+                                overflowWrap: 'anywhere',
+                                textAlign: 'left',
+                                border: 0,
+                                bgcolor: 'transparent',
+                                color: 'inherit',
+                                p: 0,
+                                minHeight: { xs: 40, md: 24 },
+                                '&:is(button)': { cursor: 'pointer', '&:hover': { textDecoration: 'underline' } },
                                 overflow: 'hidden',
                                 textOverflow: 'ellipsis',
                                 display: 'block' }}
@@ -2603,22 +2629,22 @@ const CompanyManagement: React.FC = () => {
                       {ownCompany.name}
                     </Typography>
                     <Typography variant="body1" color="text.secondary" sx={companyDetailViewSx.companyMeta}>
-                      사업자번호: {ownCompany.business_number}
+                      {t('companyManagement.businessNumberLabel')}:  {ownCompany.business_number}
                     </Typography>
                   </Box>
                 </Box>
                 
                 <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(250px, 1fr))', gap: 4 }}>
                   <Box>
-                    <Typography variant="subtitle2" color="text.secondary" gutterBottom sx={{ ...companyDetailViewSx.fieldLabel, mb: 1.5 }}>대표자</Typography>
+                    <Typography variant="subtitle2" color="text.secondary" gutterBottom sx={{ ...companyDetailViewSx.fieldLabel, mb: 1.5 }}>{t('companyManagement.representative')}</Typography>
                     <Typography variant="body1" sx={companyDetailViewSx.fieldValue}>{ownCompany.ceo_name || '-'}</Typography>
                   </Box>
                   <Box>
-                    <Typography variant="subtitle2" color="text.secondary" gutterBottom sx={{ ...companyDetailViewSx.fieldLabel, mb: 1.5 }}>업종</Typography>
+                    <Typography variant="subtitle2" color="text.secondary" gutterBottom sx={{ ...companyDetailViewSx.fieldLabel, mb: 1.5 }}>{t('companyManagement.industry')}</Typography>
                     <Typography variant="body1" sx={companyDetailViewSx.fieldValue}>{ownCompany.industry || '-'}</Typography>
                   </Box>
                   <Box>
-                    <Typography variant="subtitle2" color="text.secondary" gutterBottom sx={{ ...companyDetailViewSx.fieldLabel, mb: 1.5 }}>직원 수</Typography>
+                    <Typography variant="subtitle2" color="text.secondary" gutterBottom sx={{ ...companyDetailViewSx.fieldLabel, mb: 1.5 }}>{t('companyManagement.employeeCount')}</Typography>
                     <Typography variant="body1" sx={companyDetailViewSx.fieldValue}>{ownCompany.employee_count}명</Typography>
                   </Box>
                   <Box>
@@ -2630,11 +2656,11 @@ const CompanyManagement: React.FC = () => {
                     <Typography variant="body1" sx={companyDetailViewSx.fieldValue}>{ownCompany.phone || '-'}</Typography>
                   </Box>
                   <Box>
-                    <Typography variant="subtitle2" color="text.secondary" gutterBottom sx={{ ...companyDetailViewSx.fieldLabel, mb: 1.5 }}>이메일</Typography>
+                    <Typography variant="subtitle2" color="text.secondary" gutterBottom sx={{ ...companyDetailViewSx.fieldLabel, mb: 1.5 }}>{t('companyManagement.email')}</Typography>
                     <Typography variant="body1" sx={companyDetailViewSx.fieldValue}>{ownCompany.email || '-'}</Typography>
                   </Box>
                   <Box>
-                    <Typography variant="subtitle2" color="text.secondary" gutterBottom sx={{ ...companyDetailViewSx.fieldLabel, mb: 1.5 }}>MVS 사용 기간</Typography>
+                    <Typography variant="subtitle2" color="text.secondary" gutterBottom sx={{ ...companyDetailViewSx.fieldLabel, mb: 1.5 }}>{t('companyManagement.mvsUsagePeriod')}</Typography>
                     <Typography variant="body1" sx={companyDetailViewSx.fieldValue}>
                       {ownCompany.mvs_start_date && ownCompany.mvs_end_date
                         ? `${ownCompany.mvs_start_date} ~ ${ownCompany.mvs_end_date}`
@@ -2642,14 +2668,14 @@ const CompanyManagement: React.FC = () => {
                     </Typography>
                   </Box>
                   <Box>
-                    <Typography variant="subtitle2" color="text.secondary" gutterBottom sx={{ ...companyDetailViewSx.fieldLabel, mb: 1.5 }}>웹사이트</Typography>
+                    <Typography variant="subtitle2" color="text.secondary" gutterBottom sx={{ ...companyDetailViewSx.fieldLabel, mb: 1.5 }}>{t('companyManagement.website')}</Typography>
                     <Typography variant="body1" sx={companyDetailViewSx.fieldValue}>{ownCompany.website || '-'}</Typography>
                   </Box>
                 </Box>
                 
                 {ownCompany.address && (
                   <Box>
-                    <Typography variant="subtitle2" color="text.secondary" gutterBottom sx={{ ...companyDetailViewSx.fieldLabel, mb: 1.5 }}>주소</Typography>
+                    <Typography variant="subtitle2" color="text.secondary" gutterBottom sx={{ ...companyDetailViewSx.fieldLabel, mb: 1.5 }}>{t('companyManagement.address')}</Typography>
                     <Typography variant="body1" sx={companyDetailViewSx.fieldValue}>{ownCompany.address}</Typography>
                   </Box>
                 )}
@@ -2658,11 +2684,11 @@ const CompanyManagement: React.FC = () => {
                 {(ownCompany.gst_numbers?.some((gst: string) => gst && gst.trim() !== '') || ownCompany.msme_number || ownCompany.iec_number || ownCompany.pan_number) && (
                   <Box>
                     <Divider sx={{ my: 3, borderWidth: 1.5, borderColor: 'divider' }} />
-                    <Typography variant="subtitle1" sx={companyDetailViewSx.sectionTitle}>세금 및 등록 번호</Typography>
+                    <Typography variant="subtitle1" sx={companyDetailViewSx.sectionTitle}>{t('companyManagement.taxRegistration')}</Typography>
                     <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(250px, 1fr))', gap: 4 }}>
                       {ownCompany.gst_numbers?.some((gst: string) => gst && gst.trim() !== '') && (
                         <Box>
-                          <Typography variant="subtitle2" color="text.secondary" gutterBottom sx={{ ...companyDetailViewSx.fieldLabel, mb: 1.5 }}>GST 번호</Typography>
+                          <Typography variant="subtitle2" color="text.secondary" gutterBottom sx={{ ...companyDetailViewSx.fieldLabel, mb: 1.5 }}>{t('companyManagement.gstNumber')}</Typography>
                           <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
                             {ownCompany.gst_numbers.filter((gst: string) => gst && gst.trim() !== '').map((gst: string, index: number) => (
                               <Typography key={index} variant="body1" sx={companyDetailViewSx.fieldValue}>{gst}</Typography>
@@ -2672,19 +2698,19 @@ const CompanyManagement: React.FC = () => {
                       )}
                       {ownCompany.msme_number && (
                         <Box>
-                          <Typography variant="subtitle2" color="text.secondary" gutterBottom sx={{ ...companyDetailViewSx.fieldLabel, mb: 1.5 }}>MSME 번호</Typography>
+                          <Typography variant="subtitle2" color="text.secondary" gutterBottom sx={{ ...companyDetailViewSx.fieldLabel, mb: 1.5 }}>{t('companyManagement.msmeNumber')}</Typography>
                           <Typography variant="body1" sx={companyDetailViewSx.fieldValue}>{ownCompany.msme_number}</Typography>
                         </Box>
                       )}
                       {ownCompany.iec_number && (
                         <Box>
-                          <Typography variant="subtitle2" color="text.secondary" gutterBottom sx={{ ...companyDetailViewSx.fieldLabel, mb: 1.5 }}>IEC 번호</Typography>
+                          <Typography variant="subtitle2" color="text.secondary" gutterBottom sx={{ ...companyDetailViewSx.fieldLabel, mb: 1.5 }}>{t('companyManagement.iecNumber')}</Typography>
                           <Typography variant="body1" sx={companyDetailViewSx.fieldValue}>{ownCompany.iec_number}</Typography>
                         </Box>
                       )}
                       {ownCompany.pan_number && (
                         <Box>
-                          <Typography variant="subtitle2" color="text.secondary" gutterBottom sx={{ ...companyDetailViewSx.fieldLabel, mb: 1.5 }}>PAN 번호</Typography>
+                          <Typography variant="subtitle2" color="text.secondary" gutterBottom sx={{ ...companyDetailViewSx.fieldLabel, mb: 1.5 }}>{t('companyManagement.panNumber')}</Typography>
                           <Typography variant="body1" sx={companyDetailViewSx.fieldValue}>{ownCompany.pan_number}</Typography>
                         </Box>
                       )}
@@ -2696,41 +2722,41 @@ const CompanyManagement: React.FC = () => {
                 {(ownCompany.account_holder_name || ownCompany.bank_name || ownCompany.account_number || ownCompany.ifsc_code || ownCompany.swift_code || ownCompany.bank_address) && (
                   <Box>
                     <Divider sx={{ my: 3, borderWidth: 1.5, borderColor: 'divider' }} />
-                    <Typography variant="subtitle1" sx={companyDetailViewSx.sectionTitle}>은행 정보</Typography>
+                    <Typography variant="subtitle1" sx={companyDetailViewSx.sectionTitle}>{t('companyManagement.bankDetails')}</Typography>
                     <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(250px, 1fr))', gap: 4 }}>
                       {ownCompany.account_holder_name && (
                         <Box>
-                          <Typography variant="subtitle2" color="text.secondary" gutterBottom sx={{ ...companyDetailViewSx.fieldLabel, mb: 1.5 }}>예금주</Typography>
+                          <Typography variant="subtitle2" color="text.secondary" gutterBottom sx={{ ...companyDetailViewSx.fieldLabel, mb: 1.5 }}>{t('companyManagement.accountHolder')}</Typography>
                           <Typography variant="body1" sx={companyDetailViewSx.fieldValue}>{ownCompany.account_holder_name}</Typography>
                         </Box>
                       )}
                       {ownCompany.bank_name && (
                         <Box>
-                          <Typography variant="subtitle2" color="text.secondary" gutterBottom sx={{ ...companyDetailViewSx.fieldLabel, mb: 1.5 }}>은행명</Typography>
+                          <Typography variant="subtitle2" color="text.secondary" gutterBottom sx={{ ...companyDetailViewSx.fieldLabel, mb: 1.5 }}>{t('companyManagement.bankName')}</Typography>
                           <Typography variant="body1" sx={companyDetailViewSx.fieldValue}>{ownCompany.bank_name}</Typography>
                         </Box>
                       )}
                       {ownCompany.account_number && (
                         <Box>
-                          <Typography variant="subtitle2" color="text.secondary" gutterBottom sx={{ ...companyDetailViewSx.fieldLabel, mb: 1.5 }}>계좌번호</Typography>
+                          <Typography variant="subtitle2" color="text.secondary" gutterBottom sx={{ ...companyDetailViewSx.fieldLabel, mb: 1.5 }}>{t('companyManagement.accountNumber')}</Typography>
                           <Typography variant="body1" sx={companyDetailViewSx.fieldValue}>{ownCompany.account_number}</Typography>
                         </Box>
                       )}
                       {ownCompany.ifsc_code && (
                         <Box>
-                          <Typography variant="subtitle2" color="text.secondary" gutterBottom sx={{ ...companyDetailViewSx.fieldLabel, mb: 1.5 }}>IFSC 코드</Typography>
+                          <Typography variant="subtitle2" color="text.secondary" gutterBottom sx={{ ...companyDetailViewSx.fieldLabel, mb: 1.5 }}>{t('companyManagement.ifscCode')}</Typography>
                           <Typography variant="body1" sx={companyDetailViewSx.fieldValue}>{ownCompany.ifsc_code}</Typography>
                         </Box>
                       )}
                       {ownCompany.swift_code && (
                         <Box>
-                          <Typography variant="subtitle2" color="text.secondary" gutterBottom sx={{ ...companyDetailViewSx.fieldLabel, mb: 1.5 }}>SWIFT 코드</Typography>
+                          <Typography variant="subtitle2" color="text.secondary" gutterBottom sx={{ ...companyDetailViewSx.fieldLabel, mb: 1.5 }}>{t('companyManagement.swiftCode')}</Typography>
                           <Typography variant="body1" sx={companyDetailViewSx.fieldValue}>{ownCompany.swift_code}</Typography>
                         </Box>
                       )}
                       {ownCompany.bank_address && (
                         <Box sx={{ gridColumn: { xs: '1', sm: '1 / -1' } }}>
-                          <Typography variant="subtitle2" color="text.secondary" gutterBottom sx={{ ...companyDetailViewSx.fieldLabel, mb: 1.5 }}>은행 주소</Typography>
+                          <Typography variant="subtitle2" color="text.secondary" gutterBottom sx={{ ...companyDetailViewSx.fieldLabel, mb: 1.5 }}>{t('companyManagement.bankAddress')}</Typography>
                           <Typography variant="body1" sx={companyDetailViewSx.fieldValue}>{ownCompany.bank_address}</Typography>
                         </Box>
                       )}
@@ -2742,35 +2768,35 @@ const CompanyManagement: React.FC = () => {
                 {(ownCompany.login_period_start || ownCompany.login_period_end) && (
                   <Box>
                     <Divider sx={{ my: 3, borderWidth: 1.5, borderColor: 'divider' }} />
-                    <Typography variant="subtitle1" sx={companyDetailViewSx.sectionTitle}>로그인 기간</Typography>
+                    <Typography variant="subtitle1" sx={companyDetailViewSx.sectionTitle}>{t('companyManagement.loginPeriod')}</Typography>
                     <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(250px, 1fr))', gap: 4 }}>
                       {ownCompany.login_period_start && (
                         <Box>
-                          <Typography variant="subtitle2" color="text.secondary" gutterBottom sx={{ ...companyDetailViewSx.fieldLabel, mb: 1.5 }}>로그인 시작일</Typography>
+                          <Typography variant="subtitle2" color="text.secondary" gutterBottom sx={{ ...companyDetailViewSx.fieldLabel, mb: 1.5 }}>{t('companyManagement.loginStartDate')}</Typography>
                           <Typography variant="body1" sx={companyDetailViewSx.fieldValue}>{ownCompany.login_period_start}</Typography>
                         </Box>
                       )}
                       {ownCompany.login_period_end && (
                         <Box>
-                          <Typography variant="subtitle2" color="text.secondary" gutterBottom sx={{ ...companyDetailViewSx.fieldLabel, mb: 1.5 }}>로그인 종료일</Typography>
+                          <Typography variant="subtitle2" color="text.secondary" gutterBottom sx={{ ...companyDetailViewSx.fieldLabel, mb: 1.5 }}>{t('companyManagement.loginEndDate')}</Typography>
                           <Typography variant="body1" sx={companyDetailViewSx.fieldValue}>{ownCompany.login_period_end}</Typography>
                         </Box>
                       )}
                       {ownCompany.login_time_start && (
                         <Box>
-                          <Typography variant="subtitle2" color="text.secondary" gutterBottom sx={{ ...companyDetailViewSx.fieldLabel, mb: 1.5 }}>로그인 시작 시간</Typography>
+                          <Typography variant="subtitle2" color="text.secondary" gutterBottom sx={{ ...companyDetailViewSx.fieldLabel, mb: 1.5 }}>{t('companyManagement.loginStartTime')}</Typography>
                           <Typography variant="body1" sx={companyDetailViewSx.fieldValue}>{ownCompany.login_time_start}</Typography>
                         </Box>
                       )}
                       {ownCompany.login_time_end && (
                         <Box>
-                          <Typography variant="subtitle2" color="text.secondary" gutterBottom sx={{ ...companyDetailViewSx.fieldLabel, mb: 1.5 }}>로그인 종료 시간</Typography>
+                          <Typography variant="subtitle2" color="text.secondary" gutterBottom sx={{ ...companyDetailViewSx.fieldLabel, mb: 1.5 }}>{t('companyManagement.loginEndTime')}</Typography>
                           <Typography variant="body1" sx={companyDetailViewSx.fieldValue}>{ownCompany.login_time_end}</Typography>
                         </Box>
                       )}
                       {ownCompany.timezone && (
                         <Box>
-                          <Typography variant="subtitle2" color="text.secondary" gutterBottom sx={{ ...companyDetailViewSx.fieldLabel, mb: 1.5 }}>타임존</Typography>
+                          <Typography variant="subtitle2" color="text.secondary" gutterBottom sx={{ ...companyDetailViewSx.fieldLabel, mb: 1.5 }}>{t('companyManagement.timeZone')}</Typography>
                           <Typography variant="body1" sx={companyDetailViewSx.fieldValue}>{ownCompany.timezone}</Typography>
                         </Box>
                       )}

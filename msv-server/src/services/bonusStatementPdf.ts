@@ -1,5 +1,6 @@
 import fs from 'fs';
 import path from 'path';
+import PDFDocument from 'pdfkit';
 
 export type BonusStatementInput = {
   companyName: string;
@@ -82,7 +83,6 @@ function writePage(doc: any, input: BonusStatementInput, unicode: boolean) {
 }
 
 export function buildBonusStatementPdf(pages: BonusStatementInput[]): Promise<Buffer> {
-  const PDFDocument = require('pdfkit');
   const fontPath = resolveFont();
   return new Promise((resolve, reject) => {
     const doc = new PDFDocument({ size: 'A4', margin: 48 });

@@ -23,6 +23,7 @@ export const isCollectionListGet = (config?: InternalAxiosRequestConfig | { meth
   if (/\/\d+(?:\?|$)/.test(url)) return false;
   if (NON_LIST_GET_SUFFIX.test(url)) return false;
   if (/payroll-bonuses(?:\?|$)/.test(url)) return false;
+  if (/^accounting\/petty-cash(?:\?|$)/.test(url)) return false;
   if (/^notifications(?:\/|$)/.test(url)) return false;
 
   return true;

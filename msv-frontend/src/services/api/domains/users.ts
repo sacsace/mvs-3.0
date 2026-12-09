@@ -68,8 +68,8 @@ export const userService = {
     return response.data;
   },
 
-  listPendingSalaryChanges: async () => {
-    const response = await api.get('/users/salary-changes/pending');
+  listPendingSalaryChanges: async (assignedOnly = false) => {
+    const response = await api.get('/users/salary-changes/pending', { params: assignedOnly ? { assigned: true } : undefined });
     return response.data;
   },
 

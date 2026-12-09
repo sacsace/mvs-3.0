@@ -1355,6 +1355,11 @@ export function payrollRecordToGridRow(
     tds: num(p.tax_amount),
     pt: ex(x, 'pt'),
     deduct_this_month: advance,
+    salary_advance_deduction: num(ex(x, 'salary_advance_deduction')),
+    salary_advance_eligible: x?.salary_advance_deduction !== undefined,
+    salary_advance_installments: Array.isArray(x?.salary_advance_installments)
+      ? x.salary_advance_installments
+      : undefined,
     net_salary_payable: num(p.net_salary),
     actions: ''
   };

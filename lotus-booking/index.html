@@ -127,49 +127,10 @@
               and pricing.
             </p>
           </div>
-          <form class="booking-form" id="bookingForm">
-            <div class="form-row">
-              <label>
-                Full Name
-                <input type="text" name="guestName" placeholder="Guest name" required />
-              </label>
-              <label>
-                Email
-                <input type="email" name="guestEmail" placeholder="email@example.com" required />
-              </label>
-            </div>
-            <div class="form-row">
-              <label>
-                Check-in
-                <input type="date" name="checkIn" required />
-              </label>
-              <label>
-                Check-out
-                <input type="date" name="checkOut" required />
-              </label>
-            </div>
-            <div class="form-row">
-              <label>
-                Room Type
-                <select name="roomType" required>
-                  <option value="">Select room</option>
-                  <option value="standard">Lotus Standard</option>
-                  <option value="deluxe">Lotus Deluxe</option>
-                  <option value="suite">Lotus Suite</option>
-                </select>
-              </label>
-              <label>
-                Guests
-                <input type="number" name="guests" min="1" max="6" value="2" />
-              </label>
-            </div>
-            <label>
-              Special Requests
-              <textarea name="requests" rows="3" placeholder="Any special requests"></textarea>
-            </label>
-            <button class="primary-btn" type="submit">Submit Booking Request</button>
-            <p class="form-note" id="bookingNote"></p>
-          </form>
+          <div class="booking-contact">
+            <p>Online booking is currently unavailable. Email our reservations team to enquire about your stay.</p>
+            <a class="primary-btn" href="mailto:reservations@hotellotus.in">Email Reservations</a>
+          </div>
         </div>
       </section>
 
@@ -197,6 +158,5 @@
       </div>
     </footer>
 
-    <script src="./app.js"></script>
   </body>
 </html>

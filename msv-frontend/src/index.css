@@ -125,9 +125,13 @@ canvas {
     -webkit-overflow-scrolling: touch;
   }
 
-  .MuiDialog-paper {
+  .MuiDialog-paper:not(.MuiDialog-paperFullScreen) {
     max-width: calc(100vw - 24px) !important;
     margin: 12px !important;
+  }
+
+  .MuiDialog-paperScrollPaper:not(.MuiDialog-paperFullScreen) {
+    max-height: calc(100% - 24px);
   }
 }
 

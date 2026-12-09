@@ -20,7 +20,7 @@ interface NotificationState {
 const MAX_PREF_IDS = 2000;
 const LEGACY_PREFS_KEY = 'mvs-notification-prefs';
 
-/** 로그인 사용자별 sessionStorage 키 — auth store와 순환 참조 없이 바인딩 */
+/** 로그인 사용자별 저장 키 — auth store와 순환 참조 없이 바인딩 */
 let prefsUserId: number | null = null;
 
 const prefsStorageKey = (userId: number) => `mvs-notification-prefs:${userId}`;
@@ -44,17 +44,19 @@ const syncServerRead = (ids: string[]) => {
   });
 };
 
-const userScopedSessionStorage = {
+const userScopedStorage = {
   getItem: (_name: string): string | null => {
     if (prefsUserId == null) return null;
-    return sessionStorage.getItem(prefsStorageKey(prefsUserId));
+    const key = prefsStorageKey(prefsUserId);
+    return localStorage.getItem(key) ?? sessionStorage.getItem(key);
   },
   setItem: (_name: string, value: string): void => {
     if (prefsUserId == null) return;
-    sessionStorage.setItem(prefsStorageKey(prefsUserId), value);
+    localStorage.setItem(prefsStorageKey(prefsUserId), value);
   },
   removeItem: (_name: string): void => {
     if (prefsUserId == null) return;
+    localStorage.removeItem(prefsStorageKey(prefsUserId));
     sessionStorage.removeItem(prefsStorageKey(prefsUserId));
   },
 };
@@ -69,18 +71,16 @@ export const useNotificationStore = create<NotificationState>()(
       mergeFromSources: (incoming) => {
         set((state) => {
           const readSet = new Set(state.readIds);
+          const dismissed = new Set(state.headerDismissedIds);
           state.items.forEach((item) => {
             if (item.read) readSet.add(item.id);
           });
 
-          const merged = incoming.map((item) => {
+          const merged = incoming.filter((item) => !dismissed.has(item.id)).map((item) => {
             const read = readSet.has(item.id) || Boolean(item.read);
             if (read) readSet.add(item.id);
             return { ...item, read };
           });
-
-          // 헤더에서 지운 항목은 목록에 다시 넣되, 읽음으로 유지
-          state.headerDismissedIds.forEach((id) => readSet.add(id));
 
           return {
             items: merged.slice(0, 200),
@@ -119,7 +119,7 @@ export const useNotificationStore = create<NotificationState>()(
       clearAll: () => {
         const ids = get().items.map((item) => item.id);
         set((state) => ({
-          items: state.items.map((item) => ({ ...item, read: true })),
+          items: [],
           headerDismissedIds: uniqTrim([...state.headerDismissedIds, ...ids]),
           readIds: uniqTrim([...state.readIds, ...ids]),
         }));
@@ -127,13 +127,7 @@ export const useNotificationStore = create<NotificationState>()(
       },
 
       dismissAllFromHeader: () => {
-        const ids = get().items.map((item) => item.id);
-        set((state) => ({
-          items: state.items.map((item) => ({ ...item, read: true })),
-          headerDismissedIds: uniqTrim([...state.headerDismissedIds, ...ids]),
-          readIds: uniqTrim([...state.readIds, ...ids]),
-        }));
-        syncServerRead(ids);
+        get().clearAll();
       },
 
       resetLocalPrefs: () => {
@@ -146,7 +140,7 @@ export const useNotificationStore = create<NotificationState>()(
     }),
     {
       name: LEGACY_PREFS_KEY,
-      storage: createJSONStorage(() => userScopedSessionStorage),
+      storage: createJSONStorage(() => userScopedStorage),
       partialize: (state) => ({
         headerDismissedIds: state.headerDismissedIds,
         readIds: state.readIds,
@@ -166,10 +160,19 @@ export const bindNotificationPrefsUser = (userId: number | null) => {
     /* ignore */
   }
 
-  prefsUserId = userId != null && Number.isFinite(userId) ? Number(userId) : null;
+  prefsUserId = null;
   useNotificationStore.getState().resetLocalPrefs();
+  prefsUserId = userId != null && Number.isFinite(userId) ? Number(userId) : null;
 
   if (prefsUserId != null) {
     void useNotificationStore.persist.rehydrate();
   }
 };
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', (event) => {
+    if (prefsUserId != null && event.key === prefsStorageKey(prefsUserId) && event.newValue) {
+      void useNotificationStore.persist.rehydrate();
+    }
+  });
+}

@@ -60,8 +60,11 @@ export function isPayrollGridCellEditable(
   ) {
     return false;
   }
-  if (options.isRoot) return true;
   const period = String(row.working_month || '').trim();
+  if (field === 'salary_advance_deduction') {
+    return Boolean(row.salary_advance_eligible && period && !options.lockedPeriods.has(period));
+  }
+  if (options.isRoot) return true;
   if (!period) return true;
   return !options.lockedPeriods.has(period);
 }
@@ -81,6 +84,7 @@ export function parsePayrollFieldInput(
   customColumns: PayrollCustomColumn[]
 ): unknown {
   const trimmed = raw.trim();
+  if (field === 'salary_advance_deduction') return Number(trimmed.replace(/,/g, ''));
   if (field === 'day_ot_hour') return otHourEditProps.valueParser(trimmed);
   if (field === 'unpaid_leave') return unpaidLeaveEditProps.valueParser(trimmed);
 
@@ -124,6 +128,9 @@ export function patchPayrollRowField(
   customColumns: PayrollCustomColumn[]
 ): PayrollGridRow {
   const next = { ...row };
+  if (field === 'salary_advance_deduction') {
+    return { ...next, salary_advance_deduction: Number(value) };
+  }
 
   if (field === 'day_ot_hour') {
     const n = roundOtHour(Number(value) || 0);

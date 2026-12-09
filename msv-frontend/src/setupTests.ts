@@ -39,7 +39,7 @@ jest.mock('html2canvas', () => ({
 // Mock window.matchMedia
 Object.defineProperty(window, 'matchMedia', {
   writable: true,
-  value: jest.fn().mockImplementation(query => ({
+  value: (query: string) => ({
     matches: false,
     media: query,
     onchange: null,
@@ -48,12 +48,15 @@ Object.defineProperty(window, 'matchMedia', {
     addEventListener: jest.fn(),
     removeEventListener: jest.fn(),
     dispatchEvent: jest.fn(),
-  })),
+  }),
 });
 
 // Mock IntersectionObserver
 global.IntersectionObserver = class IntersectionObserver {
-  constructor() {}
+  readonly root = null;
+  readonly rootMargin = '0px';
+  readonly thresholds = [0];
+  takeRecords(): IntersectionObserverEntry[] { return []; }
   disconnect() {}
   observe() {}
   unobserve() {}

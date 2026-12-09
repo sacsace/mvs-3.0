@@ -20,10 +20,13 @@ import {
   Close as CloseIcon
 } from '@mui/icons-material';
 import { useTranslation } from 'react-i18next';
+import { useNavigate } from 'react-router-dom';
 import { useErrorStore } from '../../store/errorStore';
+import { useStore } from '../../store';
 
 const ErrorDialog: React.FC = () => {
   const { t } = useTranslation();
+  const navigate = useNavigate();
   const { errors, clearErrors } = useErrorStore();
   const [expandedErrors, setExpandedErrors] = React.useState<Set<string>>(new Set());
 
@@ -34,8 +37,9 @@ const ErrorDialog: React.FC = () => {
   const handleClose = () => {
     const redirectTo = currentError.redirectTo;
     clearErrors();
-    if (redirectTo && typeof window !== 'undefined') {
-      window.location.href = redirectTo;
+    if (redirectTo) {
+      if (redirectTo === '/login') useStore.getState().logout();
+      navigate(redirectTo, { replace: true });
     }
   };
 

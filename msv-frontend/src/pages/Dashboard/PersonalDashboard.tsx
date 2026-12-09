@@ -32,6 +32,7 @@ import {
 } from '@mui/icons-material';
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, PieChart, Pie, Cell } from 'recharts';
 import { useStore } from '../../store';
+import { useNavigate } from 'react-router-dom';
 import { api } from '../../services/api';
 
 // 타입 정의
@@ -113,6 +114,7 @@ interface Notification {
 }
 
 const PersonalDashboard: React.FC = () => {
+  const navigate = useNavigate();
   const { user } = useStore();
   const [userStats, setUserStats] = useState<UserStats | null>(null);
   const [recentTasks, setRecentTasks] = useState<Task[]>([]);
@@ -387,7 +389,7 @@ const PersonalDashboard: React.FC = () => {
                   <ListItemText
                     primary={menu.name}
                     secondary={menu.description}
-                    onClick={() => window.location.href = menu.route}
+                    onClick={() => navigate(menu.route)}
                     sx={{ cursor: 'pointer' }}
                   />
                 </ListItem>

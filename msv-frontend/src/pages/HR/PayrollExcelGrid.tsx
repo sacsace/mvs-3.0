@@ -323,12 +323,20 @@ const PayrollExcelGrid: React.FC<Props> = ({
         next.pt_manual = true;
         next.pt = String(Math.max(0, Math.floor(Number(next.pt) || 0)));
       }
+      const previousAdvance = Number(prev.salary_advance_deduction ?? 0);
+      const requestedAdvance = Number(next.salary_advance_deduction ?? 0);
+      const advanceChanged = requestedAdvance !== previousAdvance;
+      if (advanceChanged && (!Number.isFinite(requestedAdvance) || requestedAdvance < 0)) {
+        throw new Error(t('payrollManagement.errors.saveFailed'));
+      }
       const row = recalculatePayrollRow(next, recalcCtx, {
         preferTotalSplit: shouldPreferTotalSplit(prev, next),
         salaryRatios,
       });
       onError(null);
-      const payload = gridRowToPayload(row, recalcCtx);
+      const payload = advanceChanged
+        ? { salary_advance_amount: requestedAdvance }
+        : gridRowToPayload(row, recalcCtx);
       const scopeCompanyId =
         companyId != null && Number(companyId) > 0 ? Number(companyId) : undefined;
       const res = await payrollService.updatePayroll(
@@ -345,7 +353,13 @@ const PayrollExcelGrid: React.FC<Props> = ({
       if (options?.reload !== false) {
         await onReload();
       }
-      return row;
+      return advanceChanged ? {
+        ...prev,
+        deduct_this_month: Number(res.data.deductions),
+        net_salary_payable: Number(res.data.net_salary),
+        salary_advance_deduction: requestedAdvance,
+        salary_advance_installments: res.data.extra_fields.salary_advance_installments,
+      } : row;
     },
     [companyId, onError, onReload, onSuccess, recalcCtx, salaryRatios, t]
   );
@@ -358,7 +372,7 @@ const PayrollExcelGrid: React.FC<Props> = ({
       try {
         return await commitPayrollRowUpdate(newRow as PayrollGridRow, oldRow as PayrollGridRow);
       } catch (e: any) {
-        const msg = e?.message || t('payrollManagement.errors.saveFailed');
+        const msg = e?.response?.data?.message || e?.message || t('payrollManagement.errors.saveFailed');
         onError(msg);
         throw e;
       }
@@ -536,7 +550,13 @@ const PayrollExcelGrid: React.FC<Props> = ({
   );
 
   const columns = useMemo(
-    () => applyPayrollAutoColumnWidths(baseColumns, rows),
+    () => {
+      const hasAdvanceDeduction = rows.some(row => row.salary_advance_eligible);
+      const visibleColumns = hasAdvanceDeduction
+        ? baseColumns
+        : baseColumns.filter(column => column.field !== 'salary_advance_deduction');
+      return applyPayrollAutoColumnWidths(visibleColumns, rows);
+    },
     [baseColumns, rows]
   );
 

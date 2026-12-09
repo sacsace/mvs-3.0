@@ -131,6 +131,7 @@ export const env = {
 
   /** 인도 GST e-invoice IRP — mock | live (GSP URL 설정 시) */
   GST_IRP_MODE: process.env.GST_IRP_MODE || 'mock',
+  GST_IRP_VERIFY_PUBLIC_KEY_FILE: process.env.GST_IRP_VERIFY_PUBLIC_KEY_FILE || '',
   GST_GSP_BASE_URL: process.env.GST_GSP_BASE_URL || '',
   GST_GSP_IRP_PATH: process.env.GST_GSP_IRP_PATH || '/einvoice/generate',
   GST_GSP_AUTH_HEADER: process.env.GST_GSP_AUTH_HEADER || '',

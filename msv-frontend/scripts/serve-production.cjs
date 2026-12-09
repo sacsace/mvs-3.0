@@ -7,6 +7,7 @@
  */
 const path = require('path');
 const express = require('express');
+const compression = require('compression');
 const { blockSensitivePaths } = require('./blockSensitivePaths.cjs');
 
 const PORT = Number.parseInt(process.env.PORT || '3000', 10) || 3000;
@@ -141,6 +142,7 @@ app.use((req, res, next) => {
 
 /** 스캔 대응: .git / phpinfo / wp-json / server-status 등 */
 app.use(blockSensitivePaths);
+app.use(compression());
 
 app.get('/health', (_req, res) => {
   res.status(200).type('text/plain').send('ok');
@@ -166,6 +168,8 @@ app.use(
     setHeaders: (res, filePath) => {
       if (filePath.endsWith('index.html') || filePath.endsWith('serve.json')) {
         res.setHeader('Cache-Control', 'no-cache');
+      } else if (filePath.startsWith(path.join(buildDir, 'static') + path.sep) && /\.[a-f0-9]{8,}\./i.test(path.basename(filePath))) {
+        res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
       }
     },
   })

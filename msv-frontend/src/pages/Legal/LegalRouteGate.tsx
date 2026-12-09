@@ -1,7 +1,7 @@
 import React from 'react';
 import { useStore } from '../../store';
 import ProtectedRoute from '../../components/Auth/ProtectedRoute';
-import AppLayout from '../../components/Layout/AppLayout';
+import DeferredAppLayout from '../../components/Layout/DeferredAppLayout';
 
 /**
  * 로그인 상태면 AppLayout(body) 안에, 아니면 공개 페이지로 표시.
@@ -13,7 +13,7 @@ const LegalRouteGate: React.FC<{ children: React.ReactNode }> = ({ children }) =
   if (isAuthenticated) {
     return (
       <ProtectedRoute>
-        <AppLayout>{children}</AppLayout>
+        <DeferredAppLayout>{children}</DeferredAppLayout>
       </ProtectedRoute>
     );
   }

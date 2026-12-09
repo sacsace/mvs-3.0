@@ -25,6 +25,7 @@ const ExpenseReceiptUpload: React.FC = () => {
   const setMenuLanguage = useMenuStore((s) => s.setLanguage);
   const [searchParams] = useSearchParams();
   const token = useMemo(() => searchParams.get('token') || '', [searchParams]);
+  const isPettyCash = searchParams.get('purpose') === 'petty-cash';
   const [file, setFile] = useState<File | null>(null);
   const [invoiceType, setInvoiceType] = useState<'tax' | 'proforma'>('tax');
   const [uploading, setUploading] = useState(false);
@@ -53,12 +54,14 @@ const ExpenseReceiptUpload: React.FC = () => {
     setError('');
     setSuccess('');
     try {
-      const response = await accountingService.uploadExpenseReceipt(token, file, invoiceType);
+      const response = isPettyCash
+        ? await accountingService.uploadPettyCashReceipt(token, file)
+        : await accountingService.uploadExpenseReceipt(token, file, invoiceType);
       if (!response?.success) {
         throw new Error(response?.message || t('expenseApproval.dialog.receiptPhone.uploadFailed'));
       }
       setSuccess(
-        invoiceType === 'proforma'
+        isPettyCash ? t('expenseApproval.pettyCash.qrMobileSuccess') : invoiceType === 'proforma'
           ? t('expenseApproval.dialog.receiptPhone.successProforma')
           : t('expenseApproval.dialog.receiptPhone.successTax')
       );
@@ -95,7 +98,7 @@ const ExpenseReceiptUpload: React.FC = () => {
               {t('expenseApproval.dialog.receiptPhone.title')}
             </Typography>
             <Typography variant="body2" color="text.secondary">
-              {t('expenseApproval.dialog.receiptPhone.description')}
+              {t(isPettyCash ? 'expenseApproval.pettyCash.qrMobileHint' : 'expenseApproval.dialog.receiptPhone.description')}
             </Typography>
 
             {!token && (
@@ -104,7 +107,7 @@ const ExpenseReceiptUpload: React.FC = () => {
               </Alert>
             )}
 
-            <RadioGroup
+            {!isPettyCash && <RadioGroup
               value={invoiceType}
               onChange={(e) => setInvoiceType(e.target.value as 'tax' | 'proforma')}
             >
@@ -118,15 +121,15 @@ const ExpenseReceiptUpload: React.FC = () => {
                 control={<Radio size="small" />}
                 label={t('expenseApproval.dialog.receiptPhone.invoiceTypeProforma')}
               />
-            </RadioGroup>
+            </RadioGroup>}
 
             <Button variant="outlined" component="label" disabled={!token}>
               {t('expenseApproval.dialog.receiptPhone.pickPhoto')}
               <input
                 hidden
                 type="file"
-                accept="image/*,application/pdf"
-                capture="environment"
+                accept={isPettyCash ? '.pdf,.jpg,.jpeg,.png' : 'image/*,application/pdf'}
+                capture={isPettyCash ? undefined : 'environment'}
                 onChange={(e) => setFile(e.target.files?.[0] || null)}
               />
             </Button>

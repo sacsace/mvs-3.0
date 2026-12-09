@@ -54,6 +54,7 @@ export const PAYROLL_DEFAULT_COLUMN_ORDER: string[] = [
   'pf_employee',
   'tds',
   'pt',
+  'salary_advance_deduction',
   'net_salary_payable',
   'actions',
 ];
@@ -145,6 +146,11 @@ export function mergeColumnOrder(
     }
   }
   if (known.has('actions') && !result.includes('actions')) result.push('actions');
+  const advanceIndex = result.indexOf('salary_advance_deduction');
+  if (advanceIndex >= 0 && result.includes('pt')) {
+    result.splice(advanceIndex, 1);
+    result.splice(result.indexOf('pt') + 1, 0, 'salary_advance_deduction');
+  }
   return ensureLeadColumns(result);
 }
 

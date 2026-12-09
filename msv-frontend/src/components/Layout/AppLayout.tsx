@@ -1,7 +1,8 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { Box, Alert, Typography, Button, CircularProgress, useMediaQuery } from '@mui/material';
 import { alpha, useTheme } from '@mui/material/styles';
 import { useLocation, useNavigate } from 'react-router-dom';
+import { useTranslation } from 'react-i18next';
 import Header from './Header';
 import MobileNavDrawer from './MobileNavDrawer';
 import { useStore, useMenuStore } from '../../store';
@@ -11,12 +12,6 @@ import { useMenuLoader, reloadMenusNow } from '../../hooks/useMenuLoader';
 import { MenuPermissionProvider } from '../../context/MenuPermissionContext';
 import ErrorBoundary from '../Common/ErrorBoundary';
 import { mvsPageShellSx, mvsWorkBoardPageBg, mvsPageContentMaxWidth } from '../../theme/mvsLayout';
-
-/** 서버 prefs의 ko가 클라이언트 영어 선택보다 늦게 도착할 때 UI 언어를 덮어쓰지 않음 */
-function shouldApplyPrefsLanguage(prefsLang: 'ko' | 'en', current: 'ko' | 'en'): boolean {
-  if (current === 'en' && prefsLang === 'ko') return false;
-  return true;
-}
 
 interface AppLayoutProps {
   children: React.ReactNode;
@@ -52,6 +47,8 @@ const isFullBleedBodyRoute = (pathname: string): boolean => {
 
 const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
   const theme = useTheme();
+  const { t } = useTranslation();
+  const mainContentRef = useRef<HTMLElement>(null);
   // 태블릿(lg 미만)까지 햄버거 메뉴 — PC 와이드만 상단 풀 네비
   const isMobileNav = useMediaQuery(theme.breakpoints.down('lg'));
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
@@ -85,16 +82,15 @@ const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
   useEffect(() => {
     if (!user?.id) return;
     let cancelled = false;
+    let languageChanged = false;
+    const unsubscribe = useMenuStore.subscribe((state, previous) => {
+      if (state.language !== previous.language) languageChanged = true;
+    });
     userUiPreferencesService
       .get()
       .then((prefs) => {
-        if (cancelled) return;
+        if (cancelled || languageChanged) return;
         if (prefs.language === 'ko' || prefs.language === 'en') {
-          const current = useMenuStore.getState().language;
-          if (!shouldApplyPrefsLanguage(prefs.language, current)) {
-            void ensureI18nLanguage(current);
-            return;
-          }
           setLanguage(prefs.language);
           void ensureI18nLanguage(prefs.language);
         }
@@ -102,6 +98,7 @@ const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
       .catch(() => {});
     return () => {
       cancelled = true;
+      unsubscribe();
     };
   }, [user?.id, setLanguage]);
 
@@ -196,6 +193,20 @@ const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
         fontFamily: 'var(--font-sans)',
       }}
     >
+      <Button
+        variant="contained"
+        onClick={() => mainContentRef.current?.focus()}
+        sx={{
+          position: 'fixed',
+          top: 8,
+          left: 8,
+          zIndex: (currentTheme) => currentTheme.zIndex.drawer + 2,
+          transform: 'translateY(calc(-100% - 8px))',
+          '&:focus': { transform: 'none' },
+        }}
+      >
+        {t('common.skipToContent')}
+      </Button>
       <Header
         showMobileNav={isMobileNav}
         mobileNavOpen={mobileNavOpen}
@@ -309,6 +320,9 @@ const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
             }}
           >
             <Box
+              component="main"
+              ref={mainContentRef}
+              tabIndex={-1}
               data-app-scroll-root={fullBleedBody ? '' : undefined}
               sx={{
                 flex: 1,
@@ -455,7 +469,7 @@ const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
                     py: 6,
                   }}
                 >
-                  <CircularProgress size={36} />
+                  <CircularProgress size={36} aria-label={t('common.loading')} />
                 </Box>
               ) : (
                 <MenuPermissionProvider>

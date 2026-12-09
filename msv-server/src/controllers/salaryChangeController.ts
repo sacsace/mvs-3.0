@@ -1,5 +1,5 @@
 import { Op } from 'sequelize';
-import { User, SalaryChangeRequest } from '../models';
+import { User, Position, SalaryChangeRequest } from '../models';
 
 export function normalizeSalaryAmount(value: unknown): number | null {
   if (value === undefined || value === null || value === '') return null;
@@ -45,21 +45,28 @@ const changeIncludes = [
 ];
 
 export async function listSalaryApprovers(companyId: number, tenantId: number, requesterId: number) {
-  const rows = await (User as any).findAll({
-    where: {
-      tenant_id: tenantId,
-      status: 'active',
-      id: { [Op.ne]: requesterId },
-      [Op.or]: [
-        { company_id: companyId, role: { [Op.in]: ['admin', 'root'] } },
-        { company_id: companyId, is_payment_officer: true },
-        { role: 'root' },
-      ],
-    },
-    attributes: ['id', 'username', 'userid', 'role', 'is_payment_officer'],
-    order: [['username', 'ASC']],
+  const scope = { tenant_id: tenantId, company_id: companyId };
+  const [employees, positions] = await Promise.all([
+    User.findAll({
+      where: { ...scope, status: 'active' },
+      attributes: ['id', 'username', 'userid', 'role', 'is_payment_officer', 'position_id', 'position'],
+      order: [['username', 'ASC']],
+    }),
+    Position.findAll({ where: { ...scope, is_active: true }, attributes: ['id', 'name', 'sort_order'] }),
+  ]);
+  const byId = new Map(positions.map(position => [position.id, position.sort_order]));
+  const byName = new Map(positions.map(position => [position.name.trim().toLowerCase(), position.sort_order]));
+  const getRank = (employee: User) => byId.get(Number(employee.position_id))
+    ?? byName.get(String(employee.position ?? '').trim().toLowerCase());
+  const requester = employees.find(employee => employee.id === requesterId);
+  const requesterRank = requester ? getRank(requester) : undefined;
+  if (requesterRank == null) return [];
+
+  const eligible = employees.filter(employee => {
+    const rank = getRank(employee);
+    return employee.id !== requesterId && employee.role !== 'audit' && rank != null && rank < requesterRank;
   });
-  return rows.map((row: any) => ({
+  return eligible.map(row => ({
     id: row.id,
     name: displayName(row),
     role: row.role,
@@ -73,15 +80,9 @@ export async function isEligibleSalaryApprover(
   tenantId: number,
   requesterId: number
 ) {
-  if (!Number.isFinite(approverId) || approverId <= 0 || approverId === requesterId) return false;
-  const approver = await (User as any).findOne({
-    where: { id: approverId, tenant_id: tenantId, status: 'active' },
-    attributes: ['id', 'company_id', 'role', 'is_payment_officer'],
-  });
-  if (!approver) return false;
-  if (String(approver.role) === 'root') return true;
-  if (Number(approver.company_id) !== Number(companyId)) return false;
-  return String(approver.role) === 'admin' || Boolean(approver.is_payment_officer);
+  if (!Number.isSafeInteger(approverId) || approverId <= 0 || approverId === requesterId) return false;
+  const eligible = await listSalaryApprovers(companyId, tenantId, requesterId);
+  return eligible.some(row => row.id === approverId);
 }
 
 export async function recordInitialSalary(user: {
@@ -164,12 +165,10 @@ export async function listSalaryHistory(userId: number, tenantId: number, compan
   return rows.map(mapChangeRow);
 }
 
-export async function listPendingSalaryChanges(actor: { id: number; role: string; tenant_id: number; company_id: number }) {
+export async function listPendingSalaryChanges(actor: { id: number; role: string; tenant_id: number; company_id: number }, assignedOnly = false) {
   const where: Record<string, unknown> = { tenant_id: actor.tenant_id, status: 'pending' };
-  if (actor.role !== 'root') {
-    where.approver_id = actor.id;
-    where.company_id = actor.company_id;
-  }
+  if (assignedOnly || actor.role !== 'root') where.approver_id = actor.id;
+  if (actor.role !== 'root') where.company_id = actor.company_id;
   const rows = await (SalaryChangeRequest as any).findAll({
     where,
     include: changeIncludes,
@@ -184,6 +183,9 @@ export async function decideSalaryChange(input: {
   action: 'approve' | 'reject';
   reason?: string;
 }) {
+  if (input.actor.role === 'audit') {
+    return { ok: false as const, status: 403, message: 'This account has read-only access.' };
+  }
   const row = await (SalaryChangeRequest as any).findOne({
     where: { id: input.changeId, tenant_id: input.actor.tenant_id, status: 'pending' },
   });

@@ -15,9 +15,13 @@ import {
   Chip,
   TextField,
   FormControl,
+  FormControlLabel,
+  Checkbox,
   FormHelperText,
+  InputLabel,
   Select,
   MenuItem,
+  Menu,
   IconButton,
   Autocomplete,
   Tooltip,
@@ -59,16 +63,15 @@ import {
   Edit as EditIcon,
   Delete as DeleteIcon,
   Print as PrintIcon,
-  TaskAlt as TaskAltIcon,
   Send as SendIcon,
   Download as DownloadIcon,
   Search as SearchIcon,
   FilterList as FilterIcon,
-  ThumbUp as ThumbUpIcon,
-  ThumbDown as ThumbDownIcon,
+  MoreHoriz as MoreHorizIcon,
   ArrowBack as ArrowBackIcon
 } from '@mui/icons-material';
 import { useTranslation } from 'react-i18next';
+import HsnSacSearchDialog from './HsnSacSearchDialog';
 import { useSearchParams } from 'react-router-dom';
 import { useStore } from '../../store';
 import { api, accountingService, partnerService, companyService } from '../../services/api';
@@ -218,6 +221,16 @@ const EXCEL_BASE_LINE_HEIGHT = `${DOCUMENT_PDF_LINE_HEIGHT_PT}pt`;
 const TAX_SUMMARY_LINE_HEIGHT = `${DOCUMENT_PDF_LINE_HEIGHT_PT}pt`;
 const TAX_SUMMARY_CELL_PADDING = '5px 8px';
 
+const isNumericHsnSac = (value: string) => !/[^0-9]/.test(value);
+
+const getDomesticGstMode = (issuer: string, buyer: string) => {
+  const gstin = /^([0-9]{2})[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/i;
+  const issuerState = gstin.exec(issuer.trim())?.[1];
+  const buyerState = gstin.exec(buyer.trim())?.[1];
+  if (!issuerState || !buyerState || issuerState === '00' || buyerState === '00') return null;
+  return issuerState === buyerState ? 'intra' : 'inter';
+};
+
 const taxSummaryTableSx = {
   width: '100%',
   borderCollapse: 'collapse',
@@ -248,6 +261,7 @@ const RegularInvoice: React.FC = () => {
   const [allInvoices, setAllInvoices] = useState<Invoice[]>([]);
   const [listSubTab, setListSubTab] = useState<'requested' | 'pending'>('requested');
   const [companyUsers, setCompanyUsers] = useState<Array<{ id: number; username: string; email: string }>>([]);
+  const approverNameLength = companyUsers.reduce((length, option) => Math.max(length, option.username.length), 0);
   const [approverUserId, setApproverUserId] = useState<number | ''>('');
   const [loading, setLoading] = useState(false);
   const [isCreating, setIsCreating] = useState(false);
@@ -269,7 +283,8 @@ const RegularInvoice: React.FC = () => {
   const [rootCompanies, setRootCompanies] = useState<Array<{ id: number; name: string }>>([]);
   const [selectedCompanyId, setSelectedCompanyId] = useState<number | ''>('');
   const [issuerCompany, setIssuerCompany] = useState<CompanyInfo | null>(null);
-  const canSelectCompany = user?.role === 'root' || user?.role === 'audit';
+  const isRoot = user?.role === 'root';
+  const canSelectCompany = isRoot || user?.role === 'audit';
   const effectiveCompanyId = useMemo(() => {
     if (canSelectCompany && selectedCompanyId !== '') return Number(selectedCompanyId);
     return user?.company_id != null ? Number(user.company_id) : null;
@@ -320,7 +335,7 @@ const RegularInvoice: React.FC = () => {
     notes: '',
     taxMode: 'overall' as 'overall' | 'item',
     overallCgstRate: 9,
-    overallSgstRate: 9,
+
     overallIgstRate: 0,
     items: [createEmptyItem()] as InvoiceItem[]
   });
@@ -329,6 +344,7 @@ const RegularInvoice: React.FC = () => {
     search: ''
   });
   const [page, setPage] = useState(1);
+  const [invoiceActions, setInvoiceActions] = useState<{ anchor: HTMLElement; id: number } | null>(null);
   const [totalPages, setTotalPages] = useState(1);
   const [snackbar, setSnackbar] = useState({ open: false, message: '', severity: 'success' as 'success' | 'error' });
   const [deleteDialog, setDeleteDialog] = useState<{
@@ -346,6 +362,7 @@ const RegularInvoice: React.FC = () => {
   });
   const itemNameRefs = useRef<Array<HTMLInputElement | null>>([]);
   const descriptionRefs = useRef<Array<HTMLInputElement | null>>([]);
+  const [hsnSearchRow, setHsnSearchRow] = useState<number | null>(null);
   const quantityRefs = useRef<Array<HTMLInputElement | null>>([]);
   const unitPriceRefs = useRef<Array<HTMLInputElement | null>>([]);
   const itemsSubtotal = formData.items.reduce((sum, item) => sum + (item.total_price || 0), 0);
@@ -356,29 +373,33 @@ const RegularInvoice: React.FC = () => {
     return nextInvoiceNumber || 'Auto-generated';
   }, [invoiceNumber, nextInvoiceNumber]);
 
+  const gstMode = getDomesticGstMode(issuerGst, formData.customer_gst);
   const resolveTaxRates = useCallback((item: InvoiceItem) => {
-    if (formData.taxMode === 'overall') {
-      const igstRate = formData.overallIgstRate || 0;
-      return {
-        igstRate,
-        cgstRate: igstRate > 0 ? 0 : (formData.overallCgstRate || 0),
-        sgstRate: igstRate > 0 ? 0 : (formData.overallSgstRate || 0)
-      };
-    }
-    const igstRate = item.igstRate || 0;
-    return {
-      igstRate,
-      cgstRate: igstRate > 0 ? 0 : (item.cgstRate || 0),
-      sgstRate: igstRate > 0 ? 0 : (item.sgstRate || 0)
-    };
-  }, [formData.taxMode, formData.overallCgstRate, formData.overallSgstRate, formData.overallIgstRate]);
+    const localRate = gstMode === 'intra'
+      ? (formData.taxMode === 'overall' ? formData.overallCgstRate : item.cgstRate ?? 0)
+      : 0;
+    const igstRate = gstMode === 'inter'
+      ? (formData.taxMode === 'overall' ? formData.overallIgstRate : item.igstRate ?? 0)
+      : 0;
+    return { cgstRate: localRate, sgstRate: localRate, igstRate };
+  }, [gstMode, formData.taxMode, formData.overallCgstRate, formData.overallIgstRate]);
 
   const updateItemTaxAmount = useCallback((item: InvoiceItem) => {
     const { cgstRate, sgstRate, igstRate } = resolveTaxRates(item);
     const totalRate = cgstRate + sgstRate + igstRate;
     const taxAmount = item.total_price * (totalRate / 100);
-    return { ...item, cgstRate, sgstRate, igstRate, tax_rate: totalRate, tax_amount: taxAmount };
+    return { ...item, tax_rate: totalRate, tax_amount: taxAmount };
   }, [resolveTaxRates]);
+
+  const gstAmounts = formData.items.reduce((amounts, item) => {
+    const rates = resolveTaxRates(item);
+    const taxableAmount = item.total_price || 0;
+    amounts.igst += taxableAmount * rates.igstRate / 100;
+    amounts.cgst += taxableAmount * rates.cgstRate / 100;
+    amounts.sgst += taxableAmount * rates.sgstRate / 100;
+    return amounts;
+  }, { igst: 0, cgst: 0, sgst: 0 });
+  const formatGstSummaryAmount = (amount: number) => amount.toLocaleString(i18n.language, { maximumFractionDigits: 2 });
 
   const getDisplayGstRates = (item: InvoiceItem) => {
     let cgstRate = Number(item.cgstRate || 0);
@@ -489,28 +510,8 @@ const RegularInvoice: React.FC = () => {
     });
   }, [selectedInvoice?.items, uniformGstRate]);
 
-  const summaryAmountColumn = useMemo(
-    () => (hasGstInItems ? (hasIgstInItems ? 9 : 8) : 6),
-    [hasGstInItems, hasIgstInItems]
-  );
-
-  const summaryColumnSx = useMemo(() => {
-    const columns = [
-      { width: '6%' },
-      { width: '50%' },
-      { width: '10%' },
-      { width: '6%' },
-      { width: '10%' }
-    ];
-    if (hasGstInItems) {
-      columns.push({ width: '6%' }, { width: '6%' });
-      if (hasIgstInItems) {
-        columns.push({ width: '6%' });
-      }
-    }
-    columns.push({ width: '10%' });
-    return columns;
-  }, [hasGstInItems, hasIgstInItems]);
+  const summaryAmountColumn = 2;
+  const summaryColumnSx = [{ width: '56%' }, { width: '44%' }];
 
   const normalizeGstNumbers = useCallback((value: any): string[] => {
     if (!value) return [];
@@ -617,7 +618,7 @@ const RegularInvoice: React.FC = () => {
       ...prev,
       items: prev.items.map(item => updateItemTaxAmount(item))
     }));
-  }, [formData.taxMode, formData.overallCgstRate, formData.overallSgstRate, formData.overallIgstRate, updateItemTaxAmount]);
+  }, [formData.taxMode, formData.overallCgstRate, formData.overallIgstRate, updateItemTaxAmount]);
 
   useEffect(() => {
     const loadUsers = async () => {
@@ -822,13 +823,23 @@ const RegularInvoice: React.FC = () => {
       notes: '',
       taxMode: 'overall',
       overallCgstRate: 9,
-      overallSgstRate: 9,
+
       overallIgstRate: 0,
       items: [createEmptyItem()]
     });
     setApproverUserId('');
     setIsCreating(true);
   };
+
+  useEffect(() => {
+    if (searchParams.get('create') !== '1' || menuFlags.menusLoading) return;
+    setSearchParams((current) => {
+      const next = new URLSearchParams(current);
+      next.delete('create');
+      return next;
+    }, { replace: true });
+    handleCreateInvoice();
+  }, [searchParams, setSearchParams, menuFlags.menusLoading, handleCreateInvoice]);
 
   useEffect(() => {
     const loadNextNumber = async () => {
@@ -1124,9 +1135,13 @@ const RegularInvoice: React.FC = () => {
         const totalPrice = Number(it.total_price || 0);
         const taxAmount = Number(it.tax_amount || 0);
         const totalRate = Number(it.tax_rate || 0) || (totalPrice > 0 ? (taxAmount / totalPrice) * 100 : 0);
-        const cgstRate = totalRate > 0 ? totalRate / 2 : 0;
-        const sgstRate = totalRate > 0 ? totalRate / 2 : 0;
-        const igstRate = 0;
+        const savedCgst = Number(it.cgst_rate || 0);
+        const savedSgst = Number(it.sgst_rate || 0);
+        const savedIgst = Number(it.igst_rate || 0);
+        const hasSavedSplit = savedCgst + savedSgst + savedIgst > 0;
+        const cgstRate = hasSavedSplit ? savedCgst : totalRate / 2;
+        const sgstRate = hasSavedSplit ? savedSgst : totalRate / 2;
+        const igstRate = hasSavedSplit ? savedIgst : totalRate;
 
         return {
           id: it.id,
@@ -1153,7 +1168,6 @@ const RegularInvoice: React.FC = () => {
       });
 
       const overallCgstRate = derivedItems[0]?.cgstRate || 0;
-      const overallSgstRate = derivedItems[0]?.sgstRate || 0;
       const overallIgstRate = derivedItems[0]?.igstRate || 0;
 
       setSelectedInvoice({
@@ -1186,7 +1200,6 @@ const RegularInvoice: React.FC = () => {
         notes: inv.notes || '',
         taxMode: hasMixedRates ? 'item' : 'overall',
         overallCgstRate,
-        overallSgstRate,
         overallIgstRate,
         items: derivedItems
       });
@@ -1207,8 +1220,18 @@ const RegularInvoice: React.FC = () => {
       itemNameRefs.current[emptyItemIndex]?.focus();
       return;
     }
+    const invalidHsnIndex = formData.items.findIndex(item => !isNumericHsnSac(item.description || ''));
+    if (invalidHsnIndex !== -1) {
+      showSnackbar(tr('HSN/SAC는 숫자만 입력해 주세요.', 'Enter digits only for HSN/SAC.'), 'error');
+      descriptionRefs.current[invalidHsnIndex]?.focus();
+      return;
+    }
     if (!formData.customer_gst) {
       showSnackbar(tr('GSTIN이 없는 고객은 인보이스를 등록할 수 없습니다.', 'Customers without GSTIN cannot register invoices.'), 'error');
+      return;
+    }
+    if (!gstMode) {
+      showSnackbar(tr('발행 회사와 고객의 GSTIN을 확인해 주세요.', 'Check the supplier and customer GSTINs.'), 'error');
       return;
     }
     if (!isEditing && approverUserId === '') {
@@ -1296,15 +1319,21 @@ const RegularInvoice: React.FC = () => {
         customer_phone: formData.customer_phone,
         customer_address: formData.customer_address,
         customer_business_number: formData.customer_gst,
-        items: formData.items.map((it) => ({
-          item_name: it.item_name,
-          description: it.description,
-          quantity: it.quantity,
-          unit_price: it.unit_price,
-          total_price: it.total_price,
-          tax_rate: it.tax_rate,
-          tax_amount: it.tax_amount
-        }))
+        items: formData.items.map((it) => {
+          const { cgstRate, sgstRate, igstRate } = resolveTaxRates(it);
+          return {
+            item_name: it.item_name,
+            cgst_rate: cgstRate,
+            sgst_rate: sgstRate,
+            igst_rate: igstRate,
+            description: it.description,
+            quantity: it.quantity,
+            unit_price: it.unit_price,
+            total_price: it.total_price,
+            tax_rate: it.tax_rate,
+            tax_amount: it.tax_amount
+          };
+        })
       };
 
       if (isEditing && selectedInvoice) {
@@ -1352,7 +1381,7 @@ const RegularInvoice: React.FC = () => {
       notes: '',
       taxMode: 'overall',
       overallCgstRate: 9,
-      overallSgstRate: 9,
+
       overallIgstRate: 0,
       items: [createEmptyItem()]
     });
@@ -1368,7 +1397,7 @@ const RegularInvoice: React.FC = () => {
 
   const handleDeleteInvoice = (id: number, invoiceNumber?: string, paymentStatus?: string) => {
     if (!deleteGuard.guard()) return;
-    if (paymentStatus === 'paid') {
+    if (!isRoot && paymentStatus === 'paid') {
       showSnackbar(tr('정산 완료된 인보이스는 삭제 요청할 수 없습니다.', 'Paid invoices cannot be requested for deletion.'), 'error');
       return;
     }
@@ -1437,7 +1466,7 @@ const RegularInvoice: React.FC = () => {
 
   const handleConfirmDeleteInvoice = async () => {
     if (!deleteDialog.id) return;
-    if (deleteDialog.approverUserId === '') {
+    if (!isRoot && deleteDialog.approverUserId === '') {
       showSnackbar(tr('승인 대상을 선택해주세요.', 'Please select an approver.'), 'error');
       return;
     }
@@ -1457,22 +1486,22 @@ const RegularInvoice: React.FC = () => {
     try {
       setLoading(true);
       const response = await accountingService.deleteInvoice(invoiceId, {
-        approver_user_id: approverUserId,
+        approver_user_id: isRoot ? undefined : approverUserId,
         memo
       });
       if (response?.success === false) {
         showSnackbar(
-          response?.message || tr('삭제 승인 요청 등록에 실패했습니다.', 'Failed to submit delete approval request.'),
+          response?.message || (isRoot ? tr('인보이스 삭제에 실패했습니다.', 'Failed to delete invoice') : tr('삭제 승인 요청 등록에 실패했습니다.', 'Failed to submit delete approval request.')),
           'error'
         );
         return;
       }
-      showSnackbar(tr('삭제 승인 요청이 등록되었습니다.', 'Delete approval request has been submitted.'), 'success');
+      showSnackbar(isRoot ? tr('인보이스를 삭제했습니다.', 'Invoice deleted.') : tr('삭제 승인 요청이 등록되었습니다.', 'Delete approval request has been submitted.'), 'success');
       setIsViewing(false);
       setSelectedInvoice(null);
       await loadInvoices();
     } catch (error: any) {
-      showSnackbar(error?.response?.data?.message || tr('삭제 승인 요청 등록에 실패했습니다.', 'Failed to submit delete approval request.'), 'error');
+      showSnackbar(error?.response?.data?.message || (isRoot ? tr('인보이스 삭제에 실패했습니다.', 'Failed to delete invoice') : tr('삭제 승인 요청 등록에 실패했습니다.', 'Failed to submit delete approval request.')), 'error');
     } finally {
       setLoading(false);
     }
@@ -1537,6 +1566,9 @@ const RegularInvoice: React.FC = () => {
         unit_price: Number(it.unit_price || 0),
         total_price: Number(it.total_price || 0),
         tax_rate: Number(it.tax_rate || 0),
+        cgstRate: Number(it.cgst_rate || 0),
+        sgstRate: Number(it.sgst_rate || 0),
+        igstRate: Number(it.igst_rate || 0),
         tax_amount: Number(it.tax_amount || 0)
       }))
     });
@@ -1583,6 +1615,9 @@ const RegularInvoice: React.FC = () => {
           unit_price: Number(it.unit_price || 0),
           total_price: Number(it.total_price || 0),
           tax_rate: Number(it.tax_rate || 0),
+          cgstRate: Number(it.cgst_rate || 0),
+          sgstRate: Number(it.sgst_rate || 0),
+          igstRate: Number(it.igst_rate || 0),
           tax_amount: Number(it.tax_amount || 0)
         }))
       });
@@ -1635,6 +1670,9 @@ const RegularInvoice: React.FC = () => {
             unit_price: Number(it.unit_price || 0),
             total_price: Number(it.total_price || 0),
             tax_rate: Number(it.tax_rate || 0),
+            cgstRate: Number(it.cgst_rate || 0),
+            sgstRate: Number(it.sgst_rate || 0),
+            igstRate: Number(it.igst_rate || 0),
             tax_amount: Number(it.tax_amount || 0),
           })),
         });
@@ -1732,13 +1770,34 @@ const RegularInvoice: React.FC = () => {
   const invoiceListTableSx = {
     width: '100%',
     tableLayout: 'fixed' as const,
-    minWidth: { xs: 880, sm: 960 },
+    minWidth: 0,
     borderCollapse: 'collapse',
     bgcolor: 'transparent',
     '& .MuiTableCell-root': {
       borderLeft: 'none',
       borderRight: 'none',
       borderTop: 'none',
+    },
+    '& .MuiTableCell-root .MuiChip-root': { maxWidth: '100%' },
+    '@media (max-width: 899.95px)': {
+      display: 'block',
+      '& colgroup': { display: 'none' },
+      '& thead': { position: 'absolute', width: '1px', height: '1px', clipPath: 'inset(50%)', overflow: 'hidden' },
+      '& tbody': { display: 'block' },
+      '& tbody tr': { display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', borderBottom: '1px solid', borderColor: 'divider' },
+      '& tbody tr:last-child': { borderBottom: 0 },
+      '& tbody tr > .MuiTableCell-root': {
+        display: 'block', minWidth: 0, maxWidth: 'none', borderBottom: 0, whiteSpace: 'normal',
+        overflowWrap: 'anywhere', px: 1.25,
+        '&::before': {
+          content: 'attr(data-label)', display: 'block', mb: 0.25,
+          color: 'text.secondary', fontSize: '0.6875rem',
+        },
+      },
+      '& tbody tr > .MuiTableCell-root:last-child': {
+        gridColumn: '1 / -1', textAlign: 'right', pt: 0,
+        '&::before': { display: 'none' },
+      },
     },
   } as const;
 
@@ -1784,6 +1843,8 @@ const RegularInvoice: React.FC = () => {
     { key: 'actions', label: tr('작업', 'Actions'), width: '10%', align: 'center' as const, ellipsis: false },
   ] as const;
 
+  const activeActionInvoice = pagedInvoices.find(invoice => invoice.id === invoiceActions?.id);
+
   const listKpiStats = useMemo(
     () => ({
       total: allInvoices.length,
@@ -1796,19 +1857,6 @@ const RegularInvoice: React.FC = () => {
 
   return (
     <Box sx={{ ...mvsPageRootSx }}>
-      {isInvoicePageMode && (
-        <Box sx={{ mb: 1.25 }}>
-          <Button
-            variant="outlined"
-            size="small"
-            startIcon={<ArrowBackIcon fontSize="small" />}
-            onClick={handleBackToList}
-            sx={mvsBodyOutlinedBtnSx}
-          >
-            {tr('목록으로', 'Back to list')}
-          </Button>
-        </Box>
-      )}
       <MvsPageHeader
         title={tr('일반 세금계산서', 'Regular Tax Invoice')}
         description={tr('일반 세금계산서를 생성하고 관리합니다.', 'Create and manage regular invoices.')}
@@ -1859,7 +1907,17 @@ const RegularInvoice: React.FC = () => {
                 </span>
               </Tooltip>
             </Box>
-          ) : undefined
+          ) : (
+            <Button
+              variant="outlined"
+              size="small"
+              startIcon={<ArrowBackIcon fontSize="small" />}
+              onClick={handleBackToList}
+              sx={{ ...mvsBodyOutlinedBtnSx, ml: 'auto' }}
+            >
+              {tr('목록으로', 'Back to list')}
+            </Button>
+          )
         }
       />
 
@@ -2182,7 +2240,7 @@ const RegularInvoice: React.FC = () => {
                             <TableRow key={item.id ?? itemNumber} sx={{ '& td': { py: 0.85 } }}>
                               <TableCell align="center" sx={{ width: '6%' }}>{itemNumber}</TableCell>
                               <TableCell align="left" sx={{ width: '50%' }}>{item.item_name}</TableCell>
-                              <TableCell align="center" sx={{ width: '10%' }}>{item.description}</TableCell>
+                              <TableCell align="center" sx={{ width: '10%' }}>{isNumericHsnSac(item.description || '') && item.description ? item.description : '—'}</TableCell>
                               <TableCell align="center" sx={{ width: '6%' }}>{item.quantity}</TableCell>
                               <TableCell align="center" sx={{ width: '10%' }}>{(item.unit_price || 0).toLocaleString()}</TableCell>
                               {hasGstInItems ? (
@@ -2204,107 +2262,109 @@ const RegularInvoice: React.FC = () => {
 
                   {isLast && (
                     <>
-                      <Card variant="outlined" sx={{ borderColor: 'grey.400' }}>
-                        <CardContent sx={{ py: 0.625, px: 1.25, '&:last-child': { pb: 0.625 } }}>
-                          <Table size="small" className="tax-summary-table" sx={taxSummaryTableSx}>
-                            <TableBody>
-                              <TableRow sx={{ bgcolor: 'grey.100' }}>
-                                {summaryColumnSx.map((col, idx) => {
-                                  const labelIndex = summaryAmountColumn - 2;
-                                  const amountIndex = summaryAmountColumn - 1;
-                                  if (idx === labelIndex) {
-                                    return (
-                                      <TableCell key={idx} sx={{ ...col, borderBottom: 'none', textAlign: 'right', fontWeight: 700 }}>
-                                        {uniformGstRate !== null ? 'Sum' : 'Subtotal'}
-                                      </TableCell>
-                                    );
-                                  }
-                                  if (idx === amountIndex) {
-                                    return (
-                                      <TableCell key={idx} sx={{ ...col, borderBottom: 'none', textAlign: 'right', fontWeight: 700 }}>
-                                        {formatFloorAmount(selectedInvoice.sub_total ?? viewItemsSubtotal ?? itemsSubtotal)} {selectedInvoice.currency}
-                                      </TableCell>
-                                    );
-                                  }
-                                  return <TableCell key={idx} sx={{ ...col, borderBottom: 'none' }} />;
-                                })}
-                              </TableRow>
-                              {uniformGstRate !== null ? (
-                                <>
-                                  {[tr('C GST', 'C GST'), tr('S GST', 'S GST')].map((label) => (
-                                    <TableRow key={label}>
+                      <Box sx={{ ml: 'auto', width: { xs: '100%', md: '40%' }, minWidth: 0 }}>
+                        <Card variant="outlined" sx={{ borderColor: 'grey.400' }}>
+                          <CardContent sx={{ py: 0.625, px: 1.25, '&:last-child': { pb: 0.625 } }}>
+                            <Table size="small" className="tax-summary-table" sx={taxSummaryTableSx}>
+                              <TableBody>
+                                <TableRow sx={{ bgcolor: 'grey.100' }}>
+                                  {summaryColumnSx.map((col, idx) => {
+                                    const labelIndex = summaryAmountColumn - 2;
+                                    const amountIndex = summaryAmountColumn - 1;
+                                    if (idx === labelIndex) {
+                                      return (
+                                        <TableCell key={idx} sx={{ ...col, borderBottom: 'none', textAlign: 'right', fontWeight: 700 }}>
+                                          {uniformGstRate !== null ? 'Sum' : 'Subtotal'}
+                                        </TableCell>
+                                      );
+                                    }
+                                    if (idx === amountIndex) {
+                                      return (
+                                        <TableCell key={idx} sx={{ ...col, borderBottom: 'none', textAlign: 'right', fontWeight: 700 }}>
+                                          {formatFloorAmount(selectedInvoice.sub_total ?? viewItemsSubtotal ?? itemsSubtotal)} {selectedInvoice.currency}
+                                        </TableCell>
+                                      );
+                                    }
+                                    return <TableCell key={idx} sx={{ ...col, borderBottom: 'none' }} />;
+                                  })}
+                                </TableRow>
+                                {uniformGstRate !== null ? (
+                                  <>
+                                    {(hasIgstInItems ? ['IGST'] : ['C GST', 'S GST']).map((label) => (
+                                      <TableRow key={label}>
+                                        {summaryColumnSx.map((col, idx) => {
+                                          const labelIndex = summaryAmountColumn - 2;
+                                          const amountIndex = summaryAmountColumn - 1;
+                                          if (idx === labelIndex) {
+                                            return (
+                                              <TableCell key={idx} className="tax-summary-label" sx={{ ...col, borderBottom: 'none', textAlign: 'right', whiteSpace: 'nowrap' }}>
+                                                {label} ({(hasIgstInItems ? uniformGstRate : uniformGstRate / 2).toLocaleString(undefined, { maximumFractionDigits: 2 })}%)
+                                              </TableCell>
+                                            );
+                                          }
+                                          if (idx === amountIndex) {
+                                            return (
+                                              <TableCell key={idx} sx={{ ...col, borderBottom: 'none', textAlign: 'right', whiteSpace: 'nowrap' }}>
+                                                {formatFloorAmount(hasIgstInItems ? computedTaxTotal : computedTaxTotal / 2)} {selectedInvoice.currency}
+                                              </TableCell>
+                                            );
+                                          }
+                                          return <TableCell key={idx} sx={{ ...col, borderBottom: 'none' }} />;
+                                        })}
+                                      </TableRow>
+                                    ))}
+                                  </>
+                                ) : (
+                                  (selectedInvoice.tax_amount ?? viewItemsTaxTotal ?? itemsTaxTotal) > 0 && (
+                                    <TableRow>
                                       {summaryColumnSx.map((col, idx) => {
                                         const labelIndex = summaryAmountColumn - 2;
                                         const amountIndex = summaryAmountColumn - 1;
                                         if (idx === labelIndex) {
                                           return (
                                             <TableCell key={idx} className="tax-summary-label" sx={{ ...col, borderBottom: 'none', textAlign: 'right', whiteSpace: 'nowrap' }}>
-                                              {label} ({(uniformGstRate / 2).toLocaleString(undefined, { maximumFractionDigits: 2 })}%)
+                                              GST Total Amount
                                             </TableCell>
                                           );
                                         }
                                         if (idx === amountIndex) {
                                           return (
                                             <TableCell key={idx} sx={{ ...col, borderBottom: 'none', textAlign: 'right', whiteSpace: 'nowrap' }}>
-                                              {formatFloorAmount(computedTaxTotal / 2)} {selectedInvoice.currency}
+                                              {formatFloorAmount(computedTaxTotal)} {selectedInvoice.currency}
                                             </TableCell>
                                           );
                                         }
                                         return <TableCell key={idx} sx={{ ...col, borderBottom: 'none' }} />;
                                       })}
                                     </TableRow>
-                                  ))}
-                                </>
-                              ) : (
-                                (selectedInvoice.tax_amount ?? viewItemsTaxTotal ?? itemsTaxTotal) > 0 && (
-                                  <TableRow>
-                                    {summaryColumnSx.map((col, idx) => {
-                                      const labelIndex = summaryAmountColumn - 2;
-                                      const amountIndex = summaryAmountColumn - 1;
-                                      if (idx === labelIndex) {
-                                        return (
-                                          <TableCell key={idx} className="tax-summary-label" sx={{ ...col, borderBottom: 'none', textAlign: 'right', whiteSpace: 'nowrap' }}>
-                                            GST Total Amount
-                                          </TableCell>
-                                        );
-                                      }
-                                      if (idx === amountIndex) {
-                                        return (
-                                          <TableCell key={idx} sx={{ ...col, borderBottom: 'none', textAlign: 'right', whiteSpace: 'nowrap' }}>
-                                            {formatFloorAmount(computedTaxTotal)} {selectedInvoice.currency}
-                                          </TableCell>
-                                        );
-                                      }
-                                      return <TableCell key={idx} sx={{ ...col, borderBottom: 'none' }} />;
-                                    })}
-                                  </TableRow>
-                                )
-                              )}
-                              <TableRow sx={{ bgcolor: 'grey.100' }}>
-                                {summaryColumnSx.map((col, idx) => {
-                                  const labelIndex = summaryAmountColumn - 2;
-                                  const amountIndex = summaryAmountColumn - 1;
-                                  if (idx === labelIndex) {
-                                    return (
-                                      <TableCell key={idx} sx={{ ...col, borderBottom: 'none', textAlign: 'right', fontWeight: 700, whiteSpace: 'nowrap' }}>
-                                        {uniformGstRate !== null ? tr('총합계 금액', 'Grand Total Amount') : tr('합계', 'Total')}
-                                      </TableCell>
-                                    );
-                                  }
-                                  if (idx === amountIndex) {
-                                    return (
-                                      <TableCell key={idx} sx={{ ...col, borderBottom: 'none', textAlign: 'right', fontWeight: 700, whiteSpace: 'nowrap' }}>
-                                        {formatFloorAmount(displayGrandTotal)} {selectedInvoice.currency}
-                                      </TableCell>
-                                    );
-                                  }
-                                  return <TableCell key={idx} sx={{ ...col, borderBottom: 'none' }} />;
-                                })}
-                              </TableRow>
-                            </TableBody>
-                          </Table>
-                        </CardContent>
-                      </Card>
+                                  )
+                                )}
+                                <TableRow sx={{ bgcolor: 'grey.100' }}>
+                                  {summaryColumnSx.map((col, idx) => {
+                                    const labelIndex = summaryAmountColumn - 2;
+                                    const amountIndex = summaryAmountColumn - 1;
+                                    if (idx === labelIndex) {
+                                      return (
+                                        <TableCell key={idx} sx={{ ...col, borderBottom: 'none', textAlign: 'right', fontWeight: 700, whiteSpace: 'nowrap' }}>
+                                          {uniformGstRate !== null ? tr('총합계 금액', 'Grand Total Amount') : tr('합계', 'Total')}
+                                        </TableCell>
+                                      );
+                                    }
+                                    if (idx === amountIndex) {
+                                      return (
+                                        <TableCell key={idx} sx={{ ...col, borderBottom: 'none', textAlign: 'right', fontWeight: 700, whiteSpace: 'nowrap' }}>
+                                          {formatFloorAmount(displayGrandTotal)} {selectedInvoice.currency}
+                                        </TableCell>
+                                      );
+                                    }
+                                    return <TableCell key={idx} sx={{ ...col, borderBottom: 'none' }} />;
+                                  })}
+                                </TableRow>
+                              </TableBody>
+                            </Table>
+                          </CardContent>
+                        </Card>
+                      </Box>
 
                       {(issuerCompany?.bank_name ||
                         issuerCompany?.account_number ||
@@ -2459,7 +2519,7 @@ const RegularInvoice: React.FC = () => {
                   </Button>
                 </span>
               </Tooltip>
-              {selectedInvoice.payment_status !== 'paid' && (
+              {(isRoot || selectedInvoice.payment_status !== 'paid') && (
                 <Button
                   variant="outlined"
                   color="error"
@@ -2472,16 +2532,16 @@ const RegularInvoice: React.FC = () => {
                     );
                   }}
                 >
-                  {tr('삭제요청', 'Request Delete')}
+                  {isRoot ? tr('삭제', 'Delete') : tr('삭제요청', 'Request Delete')}
                 </Button>
               )}
             </Box>
           </CardContent>
         </Card>
       ) : ((isCreating || isEditing) ? (
-        <Card elevation={0} sx={{ ...mvsBodyCardSx, mb: 3 }}>
-          <CardContent sx={{ p: { xs: 2.5, md: 4 } }}>
-            <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', mb: 3 }}>
+        <Card elevation={0} sx={{ ...mvsBodyCardSx, mb: 3, bgcolor: '#FFFFFF', backgroundImage: 'none' }}>
+          <CardContent sx={{ bgcolor: '#FFFFFF', p: { xs: 1.5, sm: 2.5, lg: 3 } }}>
+            <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 1.5, justifyContent: 'space-between', alignItems: 'center', mb: 2 }}>
               <Box>
                 <Typography variant="h5" sx={{ fontWeight: 700, letterSpacing: 1 }}>
                   TAX INVOICE
@@ -2490,40 +2550,32 @@ const RegularInvoice: React.FC = () => {
                   {isEditing ? tr('인보이스 수정', 'Edit Invoice') : tr('일반 세금계산서 생성', 'Create Regular Tax Invoice')}
                 </Typography>
               </Box>
-              <Stack spacing={1} alignItems="flex-end">
+              <Stack spacing={0.25} sx={{ overflowWrap: 'anywhere' }}>
                 <Typography variant="caption" color="text.secondary">
                   {tr('인보이스 번호', 'Invoice No.')}
                 </Typography>
                 <Typography variant="body2" fontWeight={600}>
                   {isEditing && selectedInvoice ? selectedInvoice.invoice_number : generatedInvoiceNumber}
                 </Typography>
-                <Button variant="outlined" onClick={handleCancelEdit} sx={mvsBodyOutlinedBtnSx}>
-                  {tr('취소', 'Cancel')}
-                </Button>
               </Stack>
             </Box>
 
-            {issuerCompany?.company_logo && (
-              <Box sx={{ mb: 2, display: 'flex', justifyContent: 'flex-start' }}>
-                <AuthMedia
-                  src={issuerCompany.company_logo}
-                  alt="Company logo"
-                  sx={{ maxHeight: 60, maxWidth: 220, objectFit: 'contain' }}
-                />
-              </Box>
-            )}
-
-            <Grid container spacing={1.5}>
-              <Grid size={{ xs: 12 }}>
-                <Grid container spacing={1.5}>
-                  <Grid size={{ xs: 12, md: 12 }}>
+            <Grid container spacing={2} sx={{ alignItems: 'flex-start' }}>
+              <Grid size={{ xs: 12, md: isCreating ? 7 : 12 }}>
                     <Card variant="outlined" sx={{ bgcolor: 'white' }}>
-                      <CardContent>
+                      <CardContent sx={{ display: 'flex', alignItems: 'flex-start', gap: { xs: 1.5, sm: 2.5 } }}>
+                        {issuerCompany?.company_logo && (
+                          <AuthMedia
+                            src={issuerCompany.company_logo}
+                            alt={issuerCompany.name}
+                            sx={{ width: { xs: 48, sm: 72 }, maxHeight: 52, objectFit: 'contain', flexShrink: 0 }}
+                          />
+                        )}
                         {issuerCompany ? (
-                          <Stack spacing={0.5}>
+                          <Stack spacing={0.5} sx={{ minWidth: 0, overflowWrap: 'anywhere' }}>
                             <Typography variant="body2" fontWeight={600}>{issuerCompany.name}</Typography>
                             <Typography variant="caption" color="text.secondary">
-                              Business No.: {issuerCompany.business_number || '-'}
+                              COI: {issuerCompany.business_number || '-'}
                             </Typography>
                             {issuerGstNumbers.length > 1 ? (
                               <Box
@@ -2562,11 +2614,13 @@ const RegularInvoice: React.FC = () => {
                             {issuerCompany.address && (
                               <Typography variant="caption" color="text.secondary">Address: {issuerCompany.address}</Typography>
                             )}
-                            {issuerCompany.phone && (
-                              <Typography variant="caption" color="text.secondary">Phone: {issuerCompany.phone}</Typography>
-                            )}
-                            {issuerCompany.email && (
-                              <Typography variant="caption" color="text.secondary">Email: {issuerCompany.email}</Typography>
+                            {(issuerCompany.phone || issuerCompany.email) && (
+                              <Typography variant="caption" color="text.secondary">
+                                {[
+                                  issuerCompany.phone && `Phone: ${issuerCompany.phone}`,
+                                  issuerCompany.email && `Email: ${issuerCompany.email}`
+                                ].filter(Boolean).join(' | ')}
+                              </Typography>
                             )}
                           </Stack>
                         ) : (
@@ -2574,20 +2628,73 @@ const RegularInvoice: React.FC = () => {
                         )}
                       </CardContent>
                     </Card>
-                  </Grid>
-                </Grid>
               </Grid>
-              <Grid size={{ xs: 12, md: 6 }}>
-                <Card variant="outlined" sx={{ bgcolor: 'white', height: '100%' }}>
+              {isCreating && (
+                <Grid size={{ xs: 12, md: 5 }}>
+                  <Box sx={{
+                    display: 'grid',
+                    gridTemplateColumns: {
+                      xs: 'minmax(0, 2fr) minmax(0, 3fr)',
+                      sm: `fit-content(10rem) minmax(0, clamp(11rem, calc(${approverNameLength}ch + 3.5rem), 15rem))`,
+                    },
+                    justifyContent: { xs: 'stretch', md: 'end' },
+                    gap: 1,
+                    '& > div': { border: '1px solid', borderColor: 'divider', borderRadius: 1, overflow: 'hidden', minWidth: 0 },
+                  }}>
+                    <Box>
+                      <Typography variant="subtitle2" sx={{ bgcolor: 'grey.100', px: 1.5, py: 0.75 }}>
+                        {tr('작성', 'Prepared by')}
+                      </Typography>
+                      <Typography variant="body2" sx={{ px: 1.5, py: 1.5, overflowWrap: 'anywhere' }}>
+                        {user?.username || '—'}
+                      </Typography>
+                    </Box>
+                    <Box>
+                      <Typography variant="subtitle2" sx={{ bgcolor: 'grey.100', px: 1.5, py: 0.75 }}>
+                        {tr('승인자', 'Approver')} *
+                      </Typography>
+                      <Box sx={{ p: 1 }}>
+                        <Autocomplete
+                          size="small"
+                          fullWidth
+                          options={companyUsers}
+                          value={
+                            approverUserId === ''
+                              ? null
+                              : companyUsers.find((x) => x.id === approverUserId) ?? null
+                          }
+                          onChange={(_, newValue) => setApproverUserId(newValue?.id ?? '')}
+                          getOptionLabel={(option) => option.username}
+                          getOptionKey={(option) => option.id}
+                          isOptionEqualToValue={(a, b) => a.id === b.id}
+                          noOptionsText={tr('일치하는 사용자가 없습니다.', 'No matching users')}
+                          clearOnEscape
+                          slotProps={{ listbox: { sx: { '& .MuiAutocomplete-option': { overflowWrap: 'anywhere' } } } }}
+                          renderInput={(params) => (
+                            <TextField
+                              {...params}
+                              placeholder={tr('승인자 검색', 'Search approvers')}
+                              inputProps={{ ...params.inputProps, autoComplete: 'off' }}
+                            />
+                          )}
+                        />
+                      </Box>
+                    </Box>
+                  </Box>
+                </Grid>
+              )}
+              <Grid size={{ xs: 12, md: 8 }}>
+                <Card variant="outlined" sx={{
+                  bgcolor: 'white',
+                  border: '1.5px solid #798CA5',
+                  '&:hover': { borderColor: '#798CA5' },
+                }}>
                   <CardContent>
                     <Typography variant="subtitle2" color="text.secondary" sx={{ mb: 1 }}>
-                      Bill to
+                      {tr('고객 정보', 'Bill to')}
                     </Typography>
-                    <Grid container spacing={0.8}>
+                    <Grid container spacing={1.5}>
                       <Grid size={{ xs: 12 }}>
-                        <Typography variant="body2" sx={{ mb: 0.15, color: 'text.secondary', fontSize: '0.875rem' }}>
-                          Customer Company *
-                        </Typography>
                         <Autocomplete
                           fullWidth
                           size="small"
@@ -2644,6 +2751,8 @@ const RegularInvoice: React.FC = () => {
                           renderInput={(params) => (
                             <TextField
                               {...params}
+                              label="Customer Company"
+                              required
                               placeholder={tr('회사 선택 또는 입력', 'Select or type company')}
                               size="small"
                               inputProps={{
@@ -2655,10 +2764,8 @@ const RegularInvoice: React.FC = () => {
                         />
                       </Grid>
                       <Grid size={{ xs: 12 }}>
-                        <Typography variant="body2" sx={{ mb: 0.15, color: 'text.secondary', fontSize: '0.875rem' }}>
-                          Customer Email *
-                        </Typography>
                         <TextField
+                          label="Customer Email"
                           size="small"
                           fullWidth
                           type="email"
@@ -2668,12 +2775,12 @@ const RegularInvoice: React.FC = () => {
                         />
                       </Grid>
                       <Grid size={{ xs: 12 }}>
-                        <Typography variant="body2" sx={{ mb: 0.15, color: 'text.secondary', fontSize: '0.875rem' }}>
-                          GSTIN *
-                        </Typography>
                         {customerGstNumbers.length > 1 ? (
-                          <FormControl size="small" fullWidth error={!formData.customer_gst}>
+                          <FormControl size="small" fullWidth required error={!formData.customer_gst}>
+                            <InputLabel id="invoice-customer-gstin-label">GSTIN</InputLabel>
                             <Select
+                              labelId="invoice-customer-gstin-label"
+                              label="GSTIN"
                               value={formData.customer_gst || customerGstNumbers[0] || ''}
                               onChange={(e) => setFormData({ ...formData, customer_gst: String(e.target.value) })}
                             >
@@ -2689,22 +2796,20 @@ const RegularInvoice: React.FC = () => {
                           </FormControl>
                         ) : (
                           <TextField
+                            label="GSTIN"
                             size="small"
                             fullWidth
                             value={formData.customer_gst}
                             onChange={(e) => setFormData({ ...formData, customer_gst: e.target.value })}
                             required
-                            placeholder="GSTIN"
                             error={!formData.customer_gst}
                             helperText={!formData.customer_gst ? 'GSTIN is required to register an invoice.' : ''}
                           />
                         )}
                       </Grid>
                       <Grid size={{ xs: 12 }}>
-                        <Typography variant="body2" sx={{ mb: 0.15, color: 'text.secondary', fontSize: '0.875rem' }}>
-                          Customer Phone
-                        </Typography>
                         <TextField
+                          label="Customer Phone"
                           size="small"
                           fullWidth
                           value={formData.customer_phone}
@@ -2712,12 +2817,12 @@ const RegularInvoice: React.FC = () => {
                         />
                       </Grid>
                       <Grid size={{ xs: 12 }}>
-                        <Typography variant="body2" sx={{ mb: 0.15, color: 'text.secondary', fontSize: '0.875rem' }}>
-                          Customer Address
-                        </Typography>
                         <TextField
+                          label="Customer Address"
                           size="small"
                           fullWidth
+                          multiline
+                          maxRows={4}
                           value={formData.customer_address}
                           onChange={(e) => setFormData({ ...formData, customer_address: e.target.value })}
                         />
@@ -2726,18 +2831,17 @@ const RegularInvoice: React.FC = () => {
                   </CardContent>
                 </Card>
               </Grid>
-              <Grid size={{ xs: 12, md: 6 }}>
-                <Card variant="outlined" sx={{ bgcolor: 'white', height: '100%' }}>
+              <Grid size={{ xs: 12, md: 4 }}>
+                <Card variant="outlined" sx={{ bgcolor: 'white' }}>
                   <CardContent>
                     <Typography variant="subtitle2" color="text.secondary" sx={{ mb: 1 }}>
-                      Issue Info
+                      {tr('발행 정보', 'Issue Info')}
                     </Typography>
-                    <Grid container spacing={1}>
+                    <Grid container spacing={1.5}>
                       <Grid size={{ xs: 12 }}>
-                        <Typography variant="body2" sx={{ mb: 0.2, color: 'text.secondary', fontSize: '0.875rem' }}>
-                          Issue Date *
-                        </Typography>
                         <TextField
+                          label="Issue Date"
+                          slotProps={{ inputLabel: { shrink: true } }}
                           fullWidth
                           type="date"
                           value={formData.invoice_date}
@@ -2746,11 +2850,11 @@ const RegularInvoice: React.FC = () => {
                         />
                       </Grid>
                       <Grid size={{ xs: 12 }}>
-                        <Typography variant="body2" sx={{ mb: 0.2, color: 'text.secondary', fontSize: '0.875rem' }}>
-                          Currency
-                        </Typography>
                         <FormControl fullWidth>
+                          <InputLabel id="invoice-currency-label">Currency</InputLabel>
                           <Select
+                            labelId="invoice-currency-label"
+                            label="Currency"
                             value={formData.currency}
                             onChange={(e) => setFormData({ ...formData, currency: e.target.value })}
                           >
@@ -2765,11 +2869,9 @@ const RegularInvoice: React.FC = () => {
               </Grid>
 
               <Grid size={{ xs: 12 }}>
-                <Divider sx={{ my: 2 }} />
                 <Box
                   sx={{
-                    border: '1px solid',
-                    borderColor: 'grey.200',
+                    border: '1.5px solid #798CA5',
                     borderRadius: 2,
                     overflow: 'hidden',
                     bgcolor: 'white'
@@ -2777,19 +2879,25 @@ const RegularInvoice: React.FC = () => {
                 >
                   <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', px: 2, py: 1.5 }}>
                     <Typography variant="subtitle2" sx={{ fontWeight: 700, letterSpacing: 0.3 }}>
-                      ITEMIZED COSTS
+                      {tr('품목 내역', 'Itemized Costs')}
                     </Typography>
-                    <Button
-                      variant="outlined"
-                      startIcon={<AddIcon />}
-                      size="small"
-                      onClick={addItemAndFocusName}
-                    >
-                      Add Item
-                    </Button>
+                    <FormControlLabel
+                      sx={{ ml: -0.5, mr: 0 }}
+                      control={
+                        <Checkbox
+                          size="small"
+                          checked={formData.taxMode === 'item'}
+                          onChange={(_, checked) => setFormData(prev => ({
+                            ...prev,
+                            taxMode: checked ? 'item' : 'overall'
+                          }))}
+                        />
+                      }
+                      label={tr('품목별 GST 입력', 'Enter GST per item')}
+                    />
                   </Box>
 
-                  <Box sx={{ display: 'flex', px: 2, py: 0.8, bgcolor: 'grey.50', borderTop: '1px solid', borderBottom: '1px solid', borderColor: 'grey.200' }}>
+                  <Box sx={{ display: { xs: 'none', lg: 'flex' }, px: 2, py: 0.8, bgcolor: 'grey.50', borderTop: '1px solid', borderBottom: '1px solid', borderColor: 'grey.200' }}>
                     <Box sx={{ flex: 1.6, pr: 2, display: 'flex', gap: 1 }}>
                       <Typography variant="caption" sx={{ fontWeight: 700, color: 'text.secondary', flex: 1 }}>Item Name</Typography>
                       <Typography variant="caption" sx={{ fontWeight: 700, color: 'text.secondary', flex: 0.5 }}>HSN/SAC</Typography>
@@ -2800,9 +2908,11 @@ const RegularInvoice: React.FC = () => {
                     <Box sx={{ width: 160, pr: 2 }}>
                       <Typography variant="caption" sx={{ fontWeight: 700, color: 'text.secondary' }}>UNIT PRICE</Typography>
                     </Box>
-                        <Box sx={{ width: 240, pr: 2, textAlign: 'center' }}>
-                          <Typography variant="caption" sx={{ fontWeight: 700, color: 'text.secondary' }}>CGST / SGST / IGST (%)</Typography>
-                        </Box>
+                    {formData.taxMode === 'item' && (
+                      <Box sx={{ width: 240, pr: 2, textAlign: 'center' }}>
+                        <Typography variant="caption" sx={{ fontWeight: 700, color: 'text.secondary' }}>CGST / SGST / IGST (%)</Typography>
+                      </Box>
+                    )}
                     <Box sx={{ width: 120, pr: 2, textAlign: 'right' }}>
                       <Typography variant="caption" sx={{ fontWeight: 700, color: 'text.secondary' }}>AMOUNT</Typography>
                     </Box>
@@ -2815,14 +2925,20 @@ const RegularInvoice: React.FC = () => {
                     formData.items.map((item, index) => (
                       <Box
                         key={index}
-                        sx={{
-                          display: 'flex',
-                          alignItems: 'center',
+                        sx={(theme) => ({
+                          display: { xs: 'grid', lg: 'flex' },
+                          gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
+                          gap: { xs: 1, lg: 0 },
+                          [theme.breakpoints.down('lg')]: {
+                            '& > *': { minWidth: 0, width: 'auto', paddingRight: 0 },
+                            '& > :first-of-type': { gridColumn: '1 / -1' },
+                          },
+                          alignItems: { xs: 'start', lg: 'center' },
                           px: 2,
                           py: 1,
                           borderBottom: index === formData.items.length - 1 ? 'none' : '1px solid',
                           borderColor: 'grey.200'
-                        }}
+                        })}
                       >
                         <Box sx={{ flex: 1.6, pr: 2, display: 'flex', gap: 1 }}>
                           <TextField
@@ -2856,7 +2972,7 @@ const RegularInvoice: React.FC = () => {
                             value={item.description}
                             onChange={(e) => {
                               const updatedItems = [...formData.items];
-                              updatedItems[index].description = e.target.value;
+                              updatedItems[index].description = e.target.value.replace(/[^0-9]/g, '');
                               updatedItems[index] = updateItemTaxAmount(updatedItems[index]);
                               setFormData({ ...formData, items: updatedItems });
                             }}
@@ -2867,12 +2983,29 @@ const RegularInvoice: React.FC = () => {
                               }
                             }}
                             placeholder="HSN/SAC"
+                            error={!isNumericHsnSac(item.description || '')}
                             fullWidth
                             sx={{ flex: 0.5, ...itemInputSx }}
-                            inputProps={{ style: { padding: '6px 8px' } }}
+                            inputProps={{ inputMode: 'numeric', pattern: '[0-9]*', 'aria-label': 'HSN/SAC', autoComplete: 'off', style: { padding: '6px 8px' } }}
+                            InputProps={{
+                              endAdornment: (
+                                <InputAdornment position="end">
+                                  <IconButton
+                                    size="small"
+                                    aria-label={tr('HSN/SAC 코드 검색', 'Find HSN/SAC code')}
+                                    onClick={() => setHsnSearchRow(index)}
+                                  >
+                                    <SearchIcon fontSize="small" />
+                                  </IconButton>
+                                </InputAdornment>
+                              ),
+                            }}
                           />
                         </Box>
                         <Box sx={{ width: 110, pr: 2 }}>
+                          <Typography variant="caption" sx={{ display: { xs: 'block', lg: 'none' }, mb: 0.5 }}>
+                            {tr('수량', 'Quantity')}
+                          </Typography>
                           <TextField
                             size="small"
                             type="number"
@@ -2900,6 +3033,9 @@ const RegularInvoice: React.FC = () => {
                           />
                         </Box>
                         <Box sx={{ width: 160, pr: 2 }}>
+                          <Typography variant="caption" sx={{ display: { xs: 'block', lg: 'none' }, mb: 0.5 }}>
+                            {tr('단가', 'Unit price')}
+                          </Typography>
                           <TextField
                             size="small"
                             type="number"
@@ -2926,75 +3062,69 @@ const RegularInvoice: React.FC = () => {
                             inputProps={{ style: { padding: '6px 8px' } }}
                           />
                         </Box>
-                        <Box sx={{ width: 240, pr: 2, display: 'flex', gap: 1 }}>
-                          <FormControl size="small" fullWidth disabled={formData.taxMode === 'overall' || (item.igstRate || 0) > 0} sx={itemInputSx}>
-                            <Select
-                              value={formData.taxMode === 'overall' ? formData.overallCgstRate : (item.cgstRate || 0)}
-                              onChange={(e) => {
-                                const rate = Number(e.target.value) || 0;
-                                const updatedItems = [...formData.items];
-                                updatedItems[index].cgstRate = rate;
-                                updatedItems[index].sgstRate = rate;
-                                updatedItems[index] = updateItemTaxAmount(updatedItems[index]);
-                                setFormData({ ...formData, items: updatedItems });
-                              }}
-                            >
-                              {allowedGstRates.map((rate) => (
-                                <MenuItem key={`cgst-${rate}`} value={rate}>
-                                  {rate}
-                                </MenuItem>
-                              ))}
-                            </Select>
-                          </FormControl>
-                          <FormControl size="small" fullWidth disabled={formData.taxMode === 'overall' || (item.igstRate || 0) > 0} sx={itemInputSx}>
-                            <Select
-                              value={formData.taxMode === 'overall' ? formData.overallSgstRate : (item.sgstRate || 0)}
-                              onChange={(e) => {
-                                const rate = Number(e.target.value) || 0;
-                                const updatedItems = [...formData.items];
-                                updatedItems[index].sgstRate = rate;
-                                updatedItems[index] = updateItemTaxAmount(updatedItems[index]);
-                                setFormData({ ...formData, items: updatedItems });
-                              }}
-                            >
-                              {allowedGstRates.map((rate) => (
-                                <MenuItem key={`sgst-${rate}`} value={rate}>
-                                  {rate}
-                                </MenuItem>
-                              ))}
-                            </Select>
-                          </FormControl>
-                          <FormControl size="small" fullWidth disabled={formData.taxMode === 'overall'} sx={itemInputSx}>
-                            <Select
-                              value={formData.taxMode === 'overall' ? formData.overallIgstRate : (item.igstRate || 0)}
-                              onChange={(e) => {
-                                const rate = Number(e.target.value) || 0;
-                                const updatedItems = [...formData.items];
-                                updatedItems[index].igstRate = rate;
-                                if (rate > 0) {
-                                  updatedItems[index].cgstRate = 0;
-                                  updatedItems[index].sgstRate = 0;
-                                }
-                                updatedItems[index] = updateItemTaxAmount(updatedItems[index]);
-                                setFormData({ ...formData, items: updatedItems });
-                              }}
-                            >
-                              {allowedIgstRates.map((rate) => (
-                                <MenuItem key={`igst-${rate}`} value={rate}>
-                                  {rate}
-                                </MenuItem>
-                              ))}
-                            </Select>
-                          </FormControl>
-                        </Box>
-                        <Box sx={{ width: 120, pr: 2, textAlign: 'right' }}>
+                        {formData.taxMode === 'item' && (
+                          <Box sx={{ width: 240, pr: 2, display: { xs: 'grid', lg: 'flex' }, gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 1, gridColumn: '1 / -1' }}>
+                            <Typography variant="caption" sx={{ gridColumn: '1 / -1', display: { xs: 'block', lg: 'none' } }}>
+                              CGST / SGST / IGST (%)
+                            </Typography>
+                            <FormControl size="small" fullWidth disabled={gstMode !== 'intra'} sx={itemInputSx}>
+                              <Select
+                                value={gstMode === 'intra' ? item.cgstRate || 0 : 0}
+                                onChange={(e) => {
+                                  const rate = Number(e.target.value) || 0;
+                                  const updatedItems = [...formData.items];
+                                  updatedItems[index].cgstRate = rate;
+                                  updatedItems[index] = updateItemTaxAmount(updatedItems[index]);
+                                  setFormData({ ...formData, items: updatedItems });
+                                }}
+                              >
+                                {allowedGstRates.map((rate) => (
+                                  <MenuItem key={`cgst-${rate}`} value={rate}>
+                                    {rate}
+                                  </MenuItem>
+                                ))}
+                              </Select>
+                            </FormControl>
+                            <TextField
+                              size="small"
+                              fullWidth
+                              disabled
+                              value={gstMode === 'intra' ? item.cgstRate || 0 : 0}
+                              inputProps={{ 'aria-label': 'SGST (%)' }}
+                              sx={itemInputSx}
+                            />
+                            <FormControl size="small" fullWidth disabled={gstMode !== 'inter'} sx={itemInputSx}>
+                              <Select
+                                value={gstMode === 'inter' ? item.igstRate || 0 : 0}
+                                onChange={(e) => {
+                                  const rate = Number(e.target.value) || 0;
+                                  const updatedItems = [...formData.items];
+                                  updatedItems[index].igstRate = rate;
+                                  updatedItems[index] = updateItemTaxAmount(updatedItems[index]);
+                                  setFormData({ ...formData, items: updatedItems });
+                                }}
+                              >
+                                {allowedIgstRates.map((rate) => (
+                                  <MenuItem key={`igst-${rate}`} value={rate}>
+                                    {rate}
+                                  </MenuItem>
+                                ))}
+                              </Select>
+                            </FormControl>
+                          </Box>
+                        )}
+                        <Box sx={{ width: 120, pr: 2, textAlign: { xs: 'left', lg: 'right' } }}>
+                          <Typography variant="caption" sx={{ display: { xs: 'block', lg: 'none' } }}>
+                            {tr('금액', 'Amount')}
+                          </Typography>
                           <Typography variant="body2">
                             {(item.total_price + item.tax_amount).toLocaleString()} {formData.currency}
                           </Typography>
                         </Box>
-                        <Box sx={{ width: 40, textAlign: 'center' }}>
+                        <Box sx={{ width: 40, textAlign: { xs: 'right', lg: 'center' } }}>
                           <IconButton
                             size="small"
+                            aria-label={tr('품목 삭제', 'Remove item')}
                             onClick={() => {
                               const updatedItems = formData.items.filter((_, i) => i !== index);
                               setFormData({ ...formData, items: updatedItems });
@@ -3008,170 +3138,108 @@ const RegularInvoice: React.FC = () => {
                   ) : (
                     <Box sx={{ px: 2, py: 2 }}>
                       <Typography variant="body2" color="text.secondary">
-                        No items added.
+                        {tr('추가된 품목이 없습니다.', 'No items added.')}
                       </Typography>
                     </Box>
                   )}
                 </Box>
-              </Grid>
-
-              <Grid size={{ xs: 12 }}>
-                <Card variant="outlined" sx={{ mt: 2, bgcolor: 'white' }}>
-                  <CardContent>
-                    <Typography variant="subtitle2" color="text.secondary" sx={{ mb: 2 }}>
-                      Tax Settings
-                    </Typography>
-                    <Grid container spacing={2}>
-                      <Grid size={{ xs: 12, md: 4 }}>
-                        <Typography variant="body2" sx={{ mb: 0.5, color: 'text.secondary', fontSize: '0.875rem' }}>
-                          Input Mode
-                        </Typography>
-                        <FormControl fullWidth size="small">
-                          <Select
-                            size="small"
-                            value={formData.taxMode}
-                            onChange={(e) => setFormData({ ...formData, taxMode: e.target.value as 'overall' | 'item' })}
-                          >
-                            <MenuItem value="overall">Overall</MenuItem>
-                            <MenuItem value="item">Per Item</MenuItem>
-                          </Select>
-                        </FormControl>
-                      </Grid>
-                      <Grid size={{ xs: 12, md: 8 }}>
-                        <Grid container spacing={2}>
-                          <Grid size={{ xs: 12, md: 4 }}>
-                            <Typography variant="body2" sx={{ mb: 0.5, color: 'text.secondary', fontSize: '0.875rem' }}>
-                              CGST (%)
-                            </Typography>
-                            <FormControl size="small" fullWidth disabled={formData.taxMode === 'item' || formData.overallIgstRate > 0}>
-                              <Select
-                                value={formData.overallCgstRate}
-                                onChange={(e) => {
-                                  const rate = Number(e.target.value) || 0;
-                                  setFormData(prev => ({
-                                    ...prev,
-                                    overallCgstRate: rate,
-                                    overallSgstRate: rate
-                                  }));
-                                }}
-                              >
-                                {allowedGstRates.map((rate) => (
-                                  <MenuItem key={`overall-cgst-${rate}`} value={rate}>
-                                    {rate}
-                                  </MenuItem>
-                                ))}
-                              </Select>
-                            </FormControl>
-                          </Grid>
-                          <Grid size={{ xs: 12, md: 4 }}>
-                            <Typography variant="body2" sx={{ mb: 0.5, color: 'text.secondary', fontSize: '0.875rem' }}>
-                              SGST (%)
-                            </Typography>
-                            <FormControl size="small" fullWidth disabled={formData.taxMode === 'item' || formData.overallIgstRate > 0}>
-                              <Select
-                                value={formData.overallSgstRate}
-                                onChange={(e) => {
-                                  const rate = Number(e.target.value) || 0;
-                                  setFormData(prev => ({ ...prev, overallSgstRate: rate }));
-                                }}
-                              >
-                                {allowedGstRates.map((rate) => (
-                                  <MenuItem key={`overall-sgst-${rate}`} value={rate}>
-                                    {rate}
-                                  </MenuItem>
-                                ))}
-                              </Select>
-                            </FormControl>
-                          </Grid>
-                          <Grid size={{ xs: 12, md: 4 }}>
-                            <Typography variant="body2" sx={{ mb: 0.5, color: 'text.secondary', fontSize: '0.875rem' }}>
-                              IGST (%)
-                            </Typography>
-                            <FormControl size="small" fullWidth disabled={formData.taxMode === 'item'}>
-                              <Select
-                                value={formData.overallIgstRate}
-                                onChange={(e) => {
-                                  const rate = Number(e.target.value) || 0;
-                                  setFormData(prev => ({
-                                    ...prev,
-                                    overallIgstRate: rate,
-                                    overallCgstRate: rate > 0 ? 0 : prev.overallCgstRate,
-                                    overallSgstRate: rate > 0 ? 0 : prev.overallSgstRate
-                                  }));
-                                }}
-                              >
-                                {allowedIgstRates.map((rate) => (
-                                  <MenuItem key={`overall-igst-${rate}`} value={rate}>
-                                    {rate}
-                                  </MenuItem>
-                                ))}
-                              </Select>
-                            </FormControl>
-                          </Grid>
-                        </Grid>
-                      </Grid>
-                    </Grid>
-                  </CardContent>
-                </Card>
-              </Grid>
-
-              <Grid size={{ xs: 12 }}>
-                <Box sx={{ display: 'flex', justifyContent: 'flex-end', mt: 3 }}>
-                  <Card variant="outlined" sx={{ minWidth: 260, bgcolor: 'white' }}>
-                    <CardContent>
-                      <Stack spacing={1}>
-                        <Box sx={{ display: 'flex', justifyContent: 'space-between' }}>
-                          <Typography variant="body2" color="text.secondary">Subtotal</Typography>
-                          <Typography variant="body2">{itemsSubtotal.toLocaleString()}</Typography>
-                        </Box>
-                        <Box sx={{ display: 'flex', justifyContent: 'space-between' }}>
-                          <Typography variant="body2" color="text.secondary">Tax</Typography>
-                          <Typography variant="body2">{itemsTaxTotal.toLocaleString()}</Typography>
-                        </Box>
-                        <Divider />
-                        <Box sx={{ display: 'flex', justifyContent: 'space-between' }}>
-                          <Typography variant="subtitle2">Total</Typography>
-                          <Typography variant="subtitle2">{itemsGrandTotal.toLocaleString()} {formData.currency}</Typography>
-                        </Box>
-                      </Stack>
-                    </CardContent>
-                  </Card>
+                <Box sx={{ mt: 1 }}>
+                    <Button
+                      variant="outlined"
+                      startIcon={<AddIcon />}
+                      size="small"
+                      onClick={addItemAndFocusName}
+                    >
+                      {tr('품목 추가', 'Add Item')}
+                    </Button>
                 </Box>
               </Grid>
 
-              {isCreating && (
-                <Grid size={{ xs: 12 }}>
-                  <Typography
-                    variant="body2"
-                    sx={{ mb: 0.5, color: 'text.primary', fontWeight: 600, fontSize: '0.875rem' }}
-                  >
-                    {tr('승인자', 'Approver')} *
-                  </Typography>
-                  <Autocomplete
-                    size="small"
-                    fullWidth
-                    options={companyUsers}
-                    value={
-                      approverUserId === ''
-                        ? null
-                        : companyUsers.find((x) => x.id === approverUserId) ?? null
-                    }
-                    onChange={(_, newValue) => setApproverUserId(newValue?.id ?? '')}
-                    getOptionLabel={(option) =>
-                      option.email ? `${option.username} (${option.email})` : option.username
-                    }
-                    isOptionEqualToValue={(a, b) => a.id === b.id}
-                    noOptionsText={tr('일치하는 사용자가 없습니다.', 'No matching users')}
-                    clearOnEscape
-                    renderInput={(params) => (
-                      <TextField
-                        {...params}
-                        placeholder={tr('이름 또는 이메일로 검색', 'Search by name or email')}
-                      />
-                    )}
-                  />
-                </Grid>
-              )}
+              <Grid size={{ xs: 12, sm: 9, md: 6, lg: 4 }} sx={{ ml: 'auto' }}>
+                <Card variant="outlined" sx={{ bgcolor: 'background.paper', borderColor: 'divider', minWidth: 0 }}>
+                  <CardContent sx={{ p: 1.5, '&:last-child': { pb: 1.5 } }}>
+                    <Typography variant="subtitle2" fontWeight={700} sx={{ mb: 0.75 }}>
+                      {tr('세금 및 합계', 'Tax and totals')}
+                    </Typography>
+                    <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mb: 0.75 }}>
+                      {gstMode === 'inter'
+                        ? tr('주 간 거래 · IGST', 'Interstate · IGST')
+                        : gstMode === 'intra'
+                          ? tr('같은 주 거래 · CGST + SGST', 'Same state · CGST + SGST')
+                          : tr('발행 회사와 고객의 GSTIN을 확인해 주세요.', 'Enter both GSTINs to enable tax rates.')}
+                    </Typography>
+                    <Stack direction="row" justifyContent="space-between" gap={1} sx={{ bgcolor: 'action.hover', borderRadius: 1, px: 1, py: 0.5 }}>
+                      <Typography variant="body2" fontWeight={600}>{tr('공급가액 (A)', 'Subtotal (A)')}</Typography>
+                      <Typography variant="body2" fontWeight={600}>{formatGstSummaryAmount(itemsSubtotal)}</Typography>
+                    </Stack>
+
+                    <Box
+                      sx={{
+                        mt: 0.75,
+                        '& > div': {
+                          display: 'grid',
+                          gridTemplateColumns: 'minmax(0, 1fr) minmax(76px, 0.85fr) minmax(0, 1.45fr)',
+                          gap: 1,
+                          alignItems: 'center',
+                          py: 0.5,
+                          borderBottom: '1px solid',
+                          borderColor: 'divider',
+                        },
+                      }}
+                    >
+                      <Box>
+                        <Typography variant="caption" fontWeight={600}>{tr('항목', 'Tax')}</Typography>
+                        <Typography variant="caption" fontWeight={600}>{tr('세율', 'Rate')}</Typography>
+                        <Typography variant="caption" fontWeight={600} textAlign="right">{tr('금액', 'Amount')}</Typography>
+                      </Box>
+                      {([
+                        { key: 'igst', field: 'overallIgstRate', label: 'IGST (B)', options: allowedIgstRates },
+                        { key: 'cgst', field: 'overallCgstRate', label: 'CGST (C)', options: allowedGstRates },
+                        { key: 'sgst', field: 'overallCgstRate', label: 'SGST (D)', options: allowedGstRates },
+                      ] as const).map(({ key, field, label, options }) => (
+                        <Box key={key}>
+                          <Typography variant="body2">{label}</Typography>
+                          {formData.taxMode === 'overall' ? (
+                            <FormControl size="small" fullWidth disabled={key === 'sgst' || gstMode !== (key === 'igst' ? 'inter' : 'intra')}>
+                              <Select
+                                value={gstMode === (key === 'igst' ? 'inter' : 'intra') ? formData[field] : 0}
+                                inputProps={{ 'aria-label': label }}
+                                onChange={(event) => {
+                                  const rate = Number(event.target.value);
+                                  setFormData(prev => ({
+                                    ...prev,
+                                    [field]: rate,
+                                  }));
+                                }}
+                              >
+                                {options.map(rate => <MenuItem key={rate} value={rate}>{rate}%</MenuItem>)}
+                              </Select>
+                            </FormControl>
+                          ) : (
+                            <Typography variant="caption" color="text.secondary">{tr('품목별', 'Per item')}</Typography>
+                          )}
+                          <Typography variant="body2" textAlign="right" sx={{ overflowWrap: 'anywhere', fontVariantNumeric: 'tabular-nums' }}>
+                            {formatGstSummaryAmount(gstAmounts[key])}
+                          </Typography>
+                        </Box>
+                      ))}
+                    </Box>
+
+                    <Stack
+                      direction="row" justifyContent="space-between" alignItems="center" gap={1}
+                      sx={(theme) => ({
+                        mt: 1, border: '1px solid', borderColor: 'error.light', borderRadius: 1, p: 0.75,
+                        color: 'error.dark', bgcolor: theme.palette.mode === 'light' ? '#fff1f0' : 'background.paper',
+                      })}
+                    >
+                      <Typography variant="body2" fontWeight={700}>{tr('최종 합계', 'Total')} (A+B+C+D)</Typography>
+                      <Typography variant="body2" fontWeight={700} textAlign="right">
+                        {formatGstSummaryAmount(itemsGrandTotal)} {formData.currency}
+                      </Typography>
+                    </Stack>
+                  </CardContent>
+                </Card>
+              </Grid>
 
               {(issuerCompany?.company_seal || issuerCompany?.ceo_signature) && (
                 <Grid size={{ xs: 12 }}>
@@ -3204,7 +3272,7 @@ const RegularInvoice: React.FC = () => {
               )}
 
               <Grid size={{ xs: 12 }}>
-                <Box sx={{ display: 'flex', justifyContent: 'flex-end', gap: 2, mt: 3 }}>
+                <Box sx={{ display: 'flex', justifyContent: 'flex-end', flexWrap: 'wrap', gap: 1.5, mt: 1 }}>
                   <Button variant="outlined" onClick={handleCancelEdit} sx={mvsBodyOutlinedBtnSx}>
                     {tr('취소', 'Cancel')}
                   </Button>
@@ -3268,117 +3336,47 @@ const RegularInvoice: React.FC = () => {
                         onClick={() => handleViewInvoice(invoice)}
                         sx={{ cursor: 'pointer', '&:active': { bgcolor: 'action.selected' } }}
                       >
-                        <TableCell sx={{ ...invoiceCellBaseSx, ...invoiceCellEllipsisSx }}>
+                        <TableCell data-label={invoiceListColumns[0].label} sx={{ ...invoiceCellBaseSx, ...invoiceCellEllipsisSx }}>
                           {renderInvoiceEllipsisText(invoice.invoice_number, 500)}
                         </TableCell>
-                        <TableCell sx={{ ...invoiceCellBaseSx, ...invoiceCellEllipsisSx }}>
+                        <TableCell data-label={invoiceListColumns[1].label} sx={{ ...invoiceCellBaseSx, ...invoiceCellEllipsisSx }}>
                           {renderInvoiceEllipsisText(invoice.customer_name, 500)}
                         </TableCell>
-                        <TableCell sx={{ ...invoiceCellBaseSx, whiteSpace: 'nowrap' }}>
+                        <TableCell data-label={invoiceListColumns[2].label} sx={{ ...invoiceCellBaseSx, whiteSpace: 'nowrap' }}>
                           {new Date(invoice.invoice_date).toLocaleDateString()}
                         </TableCell>
-                        <TableCell sx={{ ...invoiceCellBaseSx, whiteSpace: 'nowrap' }}>
+                        <TableCell data-label={invoiceListColumns[3].label} sx={{ ...invoiceCellBaseSx, whiteSpace: 'nowrap' }}>
                           {new Date(invoice.due_date).toLocaleDateString()}
                         </TableCell>
-                        <TableCell sx={{ ...invoiceCellBaseSx, ...invoiceCellEllipsisSx }}>
+                        <TableCell data-label={invoiceListColumns[4].label} sx={{ ...invoiceCellBaseSx, ...invoiceCellEllipsisSx }}>
                           {renderInvoiceEllipsisText(
                             `${invoice.total_amount.toLocaleString()} ${invoice.currency}`,
                             500
                           )}
                         </TableCell>
-                        <TableCell sx={{ ...invoiceCellBaseSx, whiteSpace: 'nowrap' }}>
+                        <TableCell data-label={invoiceListColumns[5].label} sx={{ ...invoiceCellBaseSx, whiteSpace: 'nowrap' }}>
                           {renderApprovalCell(invoice)}
                         </TableCell>
-                        <TableCell sx={{ ...invoiceCellBaseSx, whiteSpace: 'nowrap' }}>
+                        <TableCell data-label={invoiceListColumns[6].label} sx={{ ...invoiceCellBaseSx, whiteSpace: 'nowrap' }}>
                           <Chip
                             label={getPaymentStatusText(invoice.payment_status)}
                             color={getPaymentStatusColor(invoice.payment_status)}
                             size="small"
                           />
                         </TableCell>
-                        <TableCell align="center" sx={{ ...invoiceCellBaseSx, whiteSpace: 'nowrap' }}>
-                          <Stack direction="row" spacing={0.5} justifyContent="center">
-                            {invoice.payment_status !== 'paid' && (
-                              <Tooltip
-                                disableHoverListener={isRegularInvoiceExportAllowed(invoice)}
-                                title={tr(
-                                  '승인 완료 후 정산할 수 있습니다.',
-                                  'Settlement is available after approval.'
-                                )}
-                              >
-                                <span>
-                                  <IconButton
-                                    size="small"
-                                    color="success"
-                                    disabled={!isRegularInvoiceExportAllowed(invoice)}
-                                    onClick={async (e) => {
-                                      e.stopPropagation();
-                                      await settleInvoice(invoice);
-                                    }}
-                                  >
-                                    <TaskAltIcon />
-                                  </IconButton>
-                                </span>
-                              </Tooltip>
-                            )}
-                            <Tooltip
-                              title={
-                                isRegularInvoiceExportAllowed(invoice)
-                                  ? tr('인쇄', 'Print')
-                                  : tr('승인 완료 후 인쇄할 수 있습니다.', 'Printing is available after approval.')
-                              }
-                            >
-                              <span>
-                                <IconButton
-                                  size="small"
-                                  disabled={!isRegularInvoiceExportAllowed(invoice)}
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    if (!isRegularInvoiceExportAllowed(invoice)) return;
-                                    setPendingPrintInvoiceId(invoice.id);
-                                    void handleViewInvoice(invoice);
-                                  }}
-                                >
-                                  <PrintIcon />
-                                </IconButton>
-                              </span>
-                            </Tooltip>
-                            {listSubTab === 'pending' && invoice.approval_status === 'pending_approval' && (
-                              <>
-                                <Tooltip title={tr('승인', 'Approve')}>
-                                  <IconButton
-                                    size="small"
-                                    color="success"
-                                    onClick={(e) => void handleApproveRegularInvoice(invoice.id, e)}
-                                  >
-                                    <ThumbUpIcon />
-                                  </IconButton>
-                                </Tooltip>
-                                <Tooltip title={tr('반려', 'Reject')}>
-                                  <IconButton
-                                    size="small"
-                                    color="error"
-                                    onClick={(e) => void handleRejectRegularInvoice(invoice.id, e)}
-                                  >
-                                    <ThumbDownIcon />
-                                  </IconButton>
-                                </Tooltip>
-                              </>
-                            )}
-                            {invoice.payment_status !== 'paid' && (
-                              <Tooltip title={tr('삭제요청', 'Request Delete')}>
-                                <IconButton
-                                  size="small"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    handleDeleteInvoice(invoice.id, invoice.invoice_number, invoice.payment_status);
-                                  }}
-                                >
-                                  <DeleteIcon />
-                                </IconButton>
-                              </Tooltip>
-                            )}
-                          </Stack>
+                        <TableCell align="center" sx={invoiceCellBaseSx}>
+                          <IconButton
+                            size="small"
+                            aria-label={invoiceListColumns[7].label}
+                            aria-haspopup="menu"
+                            aria-expanded={invoiceActions?.id === invoice.id}
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              setInvoiceActions({ anchor: event.currentTarget, id: invoice.id });
+                            }}
+                          >
+                            <MoreHorizIcon fontSize="small" />
+                          </IconButton>
                         </TableCell>
                       </TableRow>
                     ))}
@@ -3413,6 +3411,61 @@ const RegularInvoice: React.FC = () => {
         </Alert>
       </Snackbar>
 
+      <Menu
+        anchorEl={invoiceActions?.anchor}
+        open={Boolean(activeActionInvoice)}
+        onClose={() => setInvoiceActions(null)}
+        anchorOrigin={{ vertical: 'bottom', horizontal: 'right' }}
+        transformOrigin={{ vertical: 'top', horizontal: 'right' }}
+      >
+        {activeActionInvoice && [
+          ...(activeActionInvoice.payment_status !== 'paid' ? [{
+            key: 'settle',
+            label: tr('정산 완료', 'Mark as paid'),
+            disabled: !isRegularInvoiceExportAllowed(activeActionInvoice),
+            run: () => void settleInvoice(activeActionInvoice),
+          }] : []),
+          {
+            key: 'print',
+            label: tr('인쇄', 'Print'),
+            disabled: !isRegularInvoiceExportAllowed(activeActionInvoice),
+            run: () => {
+              setPendingPrintInvoiceId(activeActionInvoice.id);
+              void handleViewInvoice(activeActionInvoice);
+            },
+          },
+          ...(listSubTab === 'pending' && activeActionInvoice.approval_status === 'pending_approval' ? [
+            { key: 'approve', label: tr('승인', 'Approve'), run: () => void handleApproveRegularInvoice(activeActionInvoice.id) },
+            { key: 'reject', label: tr('반려', 'Reject'), run: () => void handleRejectRegularInvoice(activeActionInvoice.id) },
+          ] : []),
+          ...(isRoot || activeActionInvoice.payment_status !== 'paid' ? [{
+            key: 'delete',
+            label: isRoot ? tr('삭제', 'Delete') : tr('삭제 요청', 'Request deletion'),
+            run: () => handleDeleteInvoice(activeActionInvoice.id, activeActionInvoice.invoice_number, activeActionInvoice.payment_status),
+          }] : []),
+        ].map(({ key, label, run, disabled }) => (
+          <MenuItem key={key} disabled={disabled} onClick={() => {
+            setInvoiceActions(null);
+            run();
+          }}>
+            {label}
+          </MenuItem>
+        ))}
+      </Menu>
+
+      {hsnSearchRow !== null && (
+        <HsnSacSearchDialog
+          onClose={() => setHsnSearchRow(null)}
+          onSelect={(code) => {
+            setFormData(prev => ({
+              ...prev,
+              items: prev.items.map((item, index) => index === hsnSearchRow ? { ...item, description: code } : item),
+            }));
+            setHsnSearchRow(null);
+          }}
+        />
+      )}
+
       <Dialog
         open={deleteDialog.open}
         onClose={() => {
@@ -3430,11 +3483,11 @@ const RegularInvoice: React.FC = () => {
         PaperProps={{ sx: { borderRadius: 2 } }}
       >
         <DialogTitle sx={{ fontWeight: 700 }}>
-          {tr('삭제 승인 요청', 'Delete approval request')}
+          {isRoot ? tr('삭제', 'Delete') : tr('삭제 승인 요청', 'Delete approval request')}
         </DialogTitle>
         <DialogContent dividers>
           <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
-            {deleteDialog.invoiceNumber
+            {isRoot ? tr('선택한 인보이스를 삭제하시겠습니까?', 'Delete the selected invoice?') : deleteDialog.invoiceNumber
               ? tr(
                   `인보이스 «${deleteDialog.invoiceNumber}» 삭제는 바로 되지 않습니다. 승인자가 승인하면 처리됩니다.`,
                   `Invoice «${deleteDialog.invoiceNumber}» cannot be removed immediately. It will be processed after the approver approves.`
@@ -3444,39 +3497,41 @@ const RegularInvoice: React.FC = () => {
                   'Deletion is not immediate. It will be processed after the approver approves.'
                 )}
           </Typography>
-          <Box sx={{ mb: 2 }}>
-            <Typography variant="body2" sx={{ mb: 0.5, fontWeight: 600 }}>
-              {tr('승인 대상', 'Approver')} *
-            </Typography>
-            <Autocomplete
-              size="small"
-              fullWidth
-              options={companyUsers}
-              value={
-                deleteDialog.approverUserId === ''
-                  ? null
-                  : companyUsers.find((x) => x.id === deleteDialog.approverUserId) ?? null
-              }
-              onChange={(_, newValue) =>
-                setDeleteDialog((d) => ({ ...d, approverUserId: newValue?.id ?? '' }))
-              }
-              getOptionLabel={(option) =>
-                option.email ? `${option.username} (${option.email})` : option.username
-              }
-              isOptionEqualToValue={(a, b) => a.id === b.id}
-              noOptionsText={tr('일치하는 사용자가 없습니다.', 'No matching users')}
-              clearOnEscape
-              renderInput={(params) => (
-                <TextField
-                  {...params}
-                  placeholder={tr('이름 또는 이메일로 검색', 'Search by name or email')}
-                />
-              )}
-            />
-            <FormHelperText sx={{ mx: 0 }}>
-              {tr('이 요청을 검토·승인할 사용자를 선택하세요.', 'Choose who will review and approve this request.')}
-            </FormHelperText>
-          </Box>
+          {!isRoot && (
+            <Box sx={{ mb: 2 }}>
+              <Typography variant="body2" sx={{ mb: 0.5, fontWeight: 600 }}>
+                {tr('승인 대상', 'Approver')} *
+              </Typography>
+              <Autocomplete
+                size="small"
+                fullWidth
+                options={companyUsers}
+                value={
+                  deleteDialog.approverUserId === ''
+                    ? null
+                    : companyUsers.find((x) => x.id === deleteDialog.approverUserId) ?? null
+                }
+                onChange={(_, newValue) =>
+                  setDeleteDialog((d) => ({ ...d, approverUserId: newValue?.id ?? '' }))
+                }
+                getOptionLabel={(option) =>
+                  option.email ? `${option.username} (${option.email})` : option.username
+                }
+                isOptionEqualToValue={(a, b) => a.id === b.id}
+                noOptionsText={tr('일치하는 사용자가 없습니다.', 'No matching users')}
+                clearOnEscape
+                renderInput={(params) => (
+                  <TextField
+                    {...params}
+                    placeholder={tr('이름 또는 이메일로 검색', 'Search by name or email')}
+                  />
+                )}
+              />
+              <FormHelperText sx={{ mx: 0 }}>
+                {tr('이 요청을 검토·승인할 사용자를 선택하세요.', 'Choose who will review and approve this request.')}
+              </FormHelperText>
+            </Box>
+          )}
           <TextField
             fullWidth
             multiline
@@ -3509,11 +3564,11 @@ const RegularInvoice: React.FC = () => {
             color="error"
             disableElevation
             onClick={() => void handleConfirmDeleteInvoice()}
-            disabled={loading || companyUsers.length === 0}
+            disabled={loading || (!isRoot && companyUsers.length === 0)}
             startIcon={loading ? <CircularProgress size={18} color="inherit" /> : undefined}
             sx={mvsBodyPrimaryBtnSx}
           >
-            {tr('삭제 요청', 'Submit request')}
+            {isRoot ? tr('삭제', 'Delete') : tr('삭제 요청', 'Submit request')}
           </Button>
         </DialogActions>
       </Dialog>

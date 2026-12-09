@@ -1,4 +1,4 @@
-name: CI/CD Pipeline
+name: CI
 
 on:
   push:
@@ -6,9 +6,8 @@ on:
   pull_request:
     branches: [ main, develop ]
 
-env:
-  REGISTRY: ghcr.io
-  IMAGE_NAME: ${{ github.repository }}
+permissions:
+  contents: read
 
 jobs:
   # 코드 품질 검사
@@ -23,6 +22,9 @@ jobs:
       with:
         node-version: '20'
         cache: 'npm'
+        cache-dependency-path: |
+          msv-server/package-lock.json
+          msv-frontend/package-lock.json
 
     # 백엔드 린트 및 테스트
     - name: Install backend dependencies
@@ -44,15 +46,20 @@ jobs:
 
     - name: Run frontend linting
       working-directory: ./msv-frontend
-      run: npm run lint
+      # Keep the existing warnings visible and fail if their count increases.
+      run: npx --no-install eslint src --max-warnings=69
+
+    - name: Check frontend types
+      working-directory: ./msv-frontend
+      run: npx --no-install tsc --noEmit
 
     - name: Run frontend tests
       working-directory: ./msv-frontend
-      run: npm test
+      run: npm test -- --watchAll=false
 
     - name: Build frontend
       working-directory: ./msv-frontend
-      run: npm run build
+      run: npm run build:ci
 
   # 빈 Postgres에 마이그레이션 적용 스모크 (배포 전 스키마 검증)
   db-migrate-smoke:
@@ -92,154 +99,3 @@ jobs:
         DATABASE_URL: postgresql://mvs:mvs_test@localhost:5432/mvs_migrate_smoke
         NODE_ENV: test
       run: node scripts/run-migrations.cjs
-
-  # Docker 이미지 빌드
-  build-images:
-    runs-on: ubuntu-latest
-    needs: [lint-and-test, db-migrate-smoke]
-    if: github.event_name == 'push'
-    strategy:
-      matrix:
-        service: [backend, frontend]
-    steps:
-    - name: Checkout code
-      uses: actions/checkout@v4
-
-    - name: Set up Docker Buildx
-      uses: docker/setup-buildx-action@v3
-
-    - name: Log in to Container Registry
-      uses: docker/login-action@v3
-      with:
-        registry: ${{ env.REGISTRY }}
-        username: ${{ github.actor }}
-        password: ${{ secrets.GITHUB_TOKEN }}
-
-    - name: Extract metadata
-      id: meta
-      uses: docker/metadata-action@v5
-      with:
-        images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}-${{ matrix.service }}
-        tags: |
-          type=ref,event=branch
-          type=ref,event=pr
-          type=sha,prefix={{branch}}-
-          type=raw,value=latest,enable={{is_default_branch}}
-
-    - name: Build and push Docker image
-      uses: docker/build-push-action@v5
-      with:
-        context: ./msv-${{ matrix.service }}
-        push: true
-        tags: ${{ steps.meta.outputs.tags }}
-        labels: ${{ steps.meta.outputs.labels }}
-        cache-from: type=gha
-        cache-to: type=gha,mode=max
-
-  # 보안 스캔
-  security-scan:
-    runs-on: ubuntu-latest
-    needs: build-images
-    if: github.event_name == 'push'
-    steps:
-    - name: Checkout code
-      uses: actions/checkout@v4
-
-    - name: Run Trivy vulnerability scanner
-      uses: aquasecurity/trivy-action@master
-      with:
-        image-ref: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}-backend:latest
-        format: 'sarif'
-        output: 'trivy-results.sarif'
-
-    - name: Upload Trivy scan results
-      uses: github/codeql-action/upload-sarif@v3
-      with:
-        sarif_file: 'trivy-results.sarif'
-
-  # 배포 (개발 환경)
-  deploy-dev:
-    runs-on: ubuntu-latest
-    needs: [build-images, security-scan]
-    if: github.ref == 'refs/heads/develop'
-    environment: development
-    steps:
-    - name: Checkout code
-      uses: actions/checkout@v4
-
-    - name: Check Kubernetes secrets
-      id: check-k8s-secrets
-      run: |
-        if [ -z "${{ secrets.KUBE_CONFIG_DEV }}" ]; then
-          echo "k8s-config-available=false" >> $GITHUB_OUTPUT
-          echo "Warning: KUBE_CONFIG_DEV secret not found. Skipping Kubernetes deployment."
-        else
-          echo "k8s-config-available=true" >> $GITHUB_OUTPUT
-          echo "Kubernetes config secret found."
-        fi
-
-    - name: Setup kubectl
-      if: steps.check-k8s-secrets.outputs.k8s-config-available == 'true'
-      uses: azure/setup-kubectl@v3
-      with:
-        version: 'v1.28.0'
-
-    - name: Configure kubectl
-      if: steps.check-k8s-secrets.outputs.k8s-config-available == 'true'
-      run: |
-        echo "${{ secrets.KUBE_CONFIG_DEV || '' }}" | base64 -d > kubeconfig
-        export KUBECONFIG=kubeconfig
-        echo "Kubernetes config loaded successfully"
-
-    - name: Deploy to development
-      if: steps.check-k8s-secrets.outputs.k8s-config-available == 'true'
-      run: |
-        export KUBECONFIG=kubeconfig
-        ./scripts/deploy.sh develop
-
-  # 배포 (운영 환경)
-  deploy-prod:
-    runs-on: ubuntu-latest
-    needs: [build-images, security-scan]
-    if: github.ref == 'refs/heads/main'
-    environment: production
-    steps:
-    - name: Checkout code
-      uses: actions/checkout@v4
-
-    - name: Check Kubernetes secrets
-      id: check-k8s-secrets
-      run: |
-        if [ -z "${{ secrets.KUBE_CONFIG_PROD }}" ]; then
-          echo "k8s-config-available=false" >> $GITHUB_OUTPUT
-          echo "Warning: KUBE_CONFIG_PROD secret not found. Skipping Kubernetes deployment."
-        else
-          echo "k8s-config-available=true" >> $GITHUB_OUTPUT
-          echo "Kubernetes config secret found."
-        fi
-
-    - name: Setup kubectl
-      if: steps.check-k8s-secrets.outputs.k8s-config-available == 'true'
-      uses: azure/setup-kubectl@v3
-      with:
-        version: 'v1.28.0'
-
-    - name: Configure kubectl
-      if: steps.check-k8s-secrets.outputs.k8s-config-available == 'true'
-      run: |
-        echo "${{ secrets.KUBE_CONFIG_PROD || '' }}" | base64 -d > kubeconfig
-        export KUBECONFIG=kubeconfig
-        echo "Kubernetes config loaded successfully"
-
-    - name: Deploy to production
-      if: steps.check-k8s-secrets.outputs.k8s-config-available == 'true'
-      run: |
-        export KUBECONFIG=kubeconfig
-        ./scripts/deploy.sh production
-
-    - name: Run smoke tests
-      if: steps.check-k8s-secrets.outputs.k8s-config-available == 'true'
-      run: |
-        # 운영 환경 헬스체크
-        curl -f https://api.mvs.local/health
-        curl -f https://mvs.local

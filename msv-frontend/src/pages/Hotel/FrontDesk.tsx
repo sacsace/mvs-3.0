@@ -1407,9 +1407,8 @@ const FrontDesk: React.FC = () => {
         }}
         maxWidth="md"
         fullWidth
-        PaperProps={{ sx: { borderRadius: 2 } }}
       >
-        <DialogTitle sx={{ fontWeight: 700, pb: 0.5 }}>{t('frontDesk.walkIn.title')}</DialogTitle>
+        <DialogTitle>{t('frontDesk.walkIn.title')}</DialogTitle>
         <DialogContent>
           <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
             {t('frontDesk.walkIn.subtitle')}
@@ -1625,7 +1624,7 @@ const FrontDesk: React.FC = () => {
             </Grid>
           </Stack>
         </DialogContent>
-        <DialogActions sx={{ px: 3, pb: 2 }}>
+        <DialogActions>
           <Button onClick={() => setWalkInOpen(false)} disabled={walkInSaving}>
             {t('common.cancel')}
           </Button>
@@ -1642,9 +1641,8 @@ const FrontDesk: React.FC = () => {
         }}
         maxWidth="sm"
         fullWidth
-        PaperProps={{ sx: { borderRadius: 2 } }}
       >
-        <DialogTitle sx={{ fontWeight: 700, pb: 0.5 }}>{t('frontDesk.assignRoom.title')}</DialogTitle>
+        <DialogTitle>{t('frontDesk.assignRoom.title')}</DialogTitle>
         <DialogContent>
           <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
             {t('frontDesk.assignRoom.subtitle')}
@@ -1734,7 +1732,7 @@ const FrontDesk: React.FC = () => {
             />
           </Stack>
         </DialogContent>
-        <DialogActions sx={{ px: 3, pb: 2 }}>
+        <DialogActions>
           <Button onClick={() => setAssignRoomOpen(false)} disabled={assignSaving}>
             {t('common.cancel')}
           </Button>
@@ -1841,28 +1839,8 @@ const FrontDesk: React.FC = () => {
         onClose={closeNoShowConfirm}
         maxWidth="xs"
         fullWidth
-        PaperProps={{
-          sx: {
-            borderRadius: 2,
-            overflow: 'hidden'
-          }
-        }}
-        slotProps={{
-          backdrop: {
-            sx: { backgroundColor: 'rgba(15, 23, 42, 0.45)' }
-          }
-        }}
       >
-        <DialogTitle
-          sx={{
-            fontWeight: 700,
-            fontSize: '1.0625rem',
-            pb: 1,
-            borderBottom: '2px solid',
-            borderColor: 'primary.main',
-            bgcolor: 'background.paper'
-          }}
-        >
+        <DialogTitle>
           {t('frontDesk.dialog.noShowTitle')}
         </DialogTitle>
         <DialogContent sx={{ pt: 2.5 }}>
@@ -1893,7 +1871,7 @@ const FrontDesk: React.FC = () => {
             {t('frontDesk.dialog.noShowHint')}
           </Typography>
         </DialogContent>
-        <DialogActions sx={{ px: 2.5, pb: 2, pt: 0, gap: 1 }}>
+        <DialogActions>
           <Button variant="outlined" onClick={closeNoShowConfirm} disabled={loading}>
             {t('common.cancel')}
           </Button>
@@ -1908,28 +1886,8 @@ const FrontDesk: React.FC = () => {
         onClose={closeCancelConfirm}
         maxWidth="xs"
         fullWidth
-        PaperProps={{
-          sx: {
-            borderRadius: 2,
-            overflow: 'hidden'
-          }
-        }}
-        slotProps={{
-          backdrop: {
-            sx: { backgroundColor: 'rgba(15, 23, 42, 0.45)' }
-          }
-        }}
       >
-        <DialogTitle
-          sx={{
-            fontWeight: 700,
-            fontSize: '1.0625rem',
-            pb: 1,
-            borderBottom: '2px solid',
-            borderColor: 'error.main',
-            bgcolor: 'background.paper'
-          }}
-        >
+        <DialogTitle>
           {t('frontDesk.dialog.cancelTitle')}
         </DialogTitle>
         <DialogContent sx={{ pt: 2.5 }}>
@@ -1960,7 +1918,7 @@ const FrontDesk: React.FC = () => {
             </Box>
           ) : null}
         </DialogContent>
-        <DialogActions sx={{ px: 2.5, pb: 2, pt: 0, gap: 1 }}>
+        <DialogActions>
           <Button variant="outlined" onClick={closeCancelConfirm} disabled={loading}>
             {t('common.cancel')}
           </Button>

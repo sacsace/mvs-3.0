@@ -1,6 +1,7 @@
-﻿# MVS Notifier Setup v2.0 — copies files, Start Menu, Apps & Features uninstall entry
+﻿# MVS Notifier Setup v2.3 — copies files, Start Menu, Apps & Features uninstall entry
 param(
   [switch]$Quiet,
+  [switch]$NoLaunch,
   [string]$ApiBaseHint = ""
 )
 
@@ -8,7 +9,7 @@ $ErrorActionPreference = "Stop"
 Add-Type -AssemblyName System.Windows.Forms
 
 $AppName = "MVS Notifier"
-$AppVersion = "2.2"
+$AppVersion = "2.3"
 $Publisher = "Minsub Ventures"
 $AppUserModelId = "MinsubVentures.MVS.Notifier"
 
@@ -105,6 +106,20 @@ public static class MvsAumidHelper {
   }
 }
 
+# Validate the extracted package before touching an existing installation.
+$requiredFiles = @("MVS-Notifier.ps1", "Start-MVS-Notifier.bat", "Uninstall.bat", "Uninstall.ps1", "README.txt", "assets/defaults.json", "assets/mvs-notifier.ico")
+foreach ($file in $requiredFiles) {
+  if (-not (Test-Path -LiteralPath (Join-Path $Src $file) -PathType Leaf)) {
+    throw "Missing $file. Extract the entire MVS Notifier ZIP before running Setup.bat."
+  }
+}
+$installedScript = Join-Path $Dest "MVS-Notifier.ps1"
+$running = Get-CimInstance Win32_Process -Filter "Name = 'powershell.exe' OR Name = 'pwsh.exe'" -ErrorAction SilentlyContinue |
+  Where-Object { $_.CommandLine -match [regex]::Escape($installedScript) }
+if ($running) {
+  throw "MVS Notifier is running. Choose Exit from the tray menu and run Setup.bat again."
+}
+
 # --- copy files ---
 New-Item -ItemType Directory -Path $Dest -Force | Out-Null
 New-Item -ItemType Directory -Path (Join-Path $Dest "assets") -Force | Out-Null
@@ -118,12 +133,15 @@ $copyList = @(
   "mvs-notifier.ico"
 )
 foreach ($f in $copyList) {
+  if ($Src -eq $Dest) { break }
   $from = Join-Path $Src $f
   if (Test-Path $from) {
     Copy-Item -Force $from (Join-Path $Dest $f)
   }
 }
 foreach ($af in @("mvs-notifier.ico", "toast-logo.png", "app-icon.png", "defaults.json")) {
+  if ($Src -eq $Dest) { break }
+  if ($af -eq "defaults.json" -and (Test-Path (Join-Path $Dest "assets\defaults.json"))) { continue }
   $from = Join-Path $Src "assets\$af"
   if (-not (Test-Path $from)) { $from = Join-Path $Src $af }
   if (Test-Path $from) {
@@ -135,12 +153,6 @@ if (Test-Path (Join-Path $Dest "assets\mvs-notifier.ico")) {
   Copy-Item -Force (Join-Path $Dest "assets\mvs-notifier.ico") (Join-Path $Dest "mvs-notifier.ico")
 }
 
-# force re-login after upgrade (token client / encryption)
-$configPath = Join-Path $Dest "config.json"
-if (Test-Path $configPath) {
-  Remove-Item -Force $configPath -ErrorAction SilentlyContinue
-}
-
 if ($ApiBaseHint) {
   @{ apiBaseHint = $ApiBaseHint.Trim().TrimEnd("/") } | ConvertTo-Json |
     Set-Content -Path (Join-Path $Dest "assets\defaults.json") -Encoding UTF8
@@ -150,7 +162,7 @@ if ($ApiBaseHint) {
 }
 
 # Start Menu shortcut
-$startMenuDir = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs"
+$startMenuDir = [Environment]::GetFolderPath("Programs")
 $lnkPath = Join-Path $startMenuDir "MVS Notifier.lnk"
 $ws = New-Object -ComObject WScript.Shell
 $s = $ws.CreateShortcut($lnkPath)
@@ -208,13 +220,14 @@ Set-ItemProperty -Path $UninstallKey -Name "URLInfoAbout" -Value "https://msvent
 Write-Info "Installed to: $Dest"
 Write-Info "Start Menu: MVS Notifier"
 Write-Info "Uninstall: Settings → Apps → MVS Notifier  (or Uninstall.bat)"
-Write-Info "Cached login cleared — please sign in again."
 
-if (-not $Quiet) {
+if (-not $Quiet -and -not $NoLaunch) {
   [System.Windows.Forms.MessageBox]::Show(
     "$(if ($PSUICulture -like 'ko*') { "설치가 완료되었습니다.`n알림 프로그램을 시작합니다." } else { "Installation complete.`nStarting the notifier." })",
     $AppName
   ) | Out-Null
 }
 
-Start-Process -FilePath (Join-Path $Dest "Start-MVS-Notifier.bat")
+if (-not $NoLaunch) {
+  Start-Process -FilePath (Join-Path $Dest "Start-MVS-Notifier.bat") -WindowStyle Hidden
+}

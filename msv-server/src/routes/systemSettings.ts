@@ -3,6 +3,7 @@ import path from 'path';
 import nodemailer from 'nodemailer';
 import { Company, User } from '../models';
 import { authenticateToken, requireRole } from '../middleware/auth';
+import { invalidateCompaniesCache } from '../utils/redisCache';
 import { buildNodemailerTransportOptions, getSystemMailTransportOptions, normalizeSmtpPassword } from '../utils/mailConfig';
 
 const router = express.Router();
@@ -368,6 +369,7 @@ router.put('/', authenticateToken, async (req, res) => {
       await company.update({
         settings: settingsToSave as any
       });
+      await invalidateCompaniesCache(userCompanyId);
       await company.reload();
     }
 
@@ -439,6 +441,7 @@ router.delete('/', authenticateToken, requireRole(['root', 'admin']), async (req
       settings: {},
       company_logo: null
     });
+    await invalidateCompaniesCache(userCompanyId);
 
     const settings = buildSettingsResponse(company, null);
 
@@ -498,6 +501,7 @@ router.post('/logo', authenticateToken, requireRole(['root', 'admin']), async (r
     await company.update({
       company_logo: logoBuffer
     });
+    await invalidateCompaniesCache(userCompanyId);
 
     res.json({
       success: true,

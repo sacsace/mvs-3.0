@@ -280,28 +280,81 @@ export const deleteMenu = async (req: Request, res: Response) => {
 // 메뉴 순서 업데이트
 export const updateMenuOrder = async (req: Request, res: Response) => {
   try {
-    const { menus } = req.body;
-
-    if (!menus || !Array.isArray(menus)) {
-      return res.status(400).json({
-        success: false,
-        message: '메뉴 목록이 필요합니다.'
+    const { menus, move } = req.body;
+    const user = (req as any).user;
+    if (!user || !['root', 'admin'].includes(user.role) || !user.tenant_id) {
+      return res.status(403).json({ success: false, message: 'Menu management permission is required.' });
+    }
+    if (user.role === 'admin') {
+      const controlMenus = await Menu.findAll({
+        attributes: ['id'],
+        where: {
+          tenant_id: user.tenant_id,
+          is_active: true,
+          [Op.or]: [
+            { route: '/basic-info/menu-permissions' },
+            { route: { [Op.like]: '/basic-info/menu-permissions/%' } }
+          ]
+        }
       });
+      const permission = await UserPermission.findOne({
+        where: {
+          user_id: user.id,
+          menu_id: { [Op.in]: controlMenus.map(menu => menu.id) },
+          [Op.or]: [{ can_view: true }, { can_create: true }, { can_edit: true }, { can_delete: true }]
+        }
+      });
+      if (!permission) {
+        return res.status(403).json({ success: false, message: 'Menu management permission is required.' });
+      }
     }
 
-    // 트랜잭션으로 모든 메뉴 순서 업데이트
-    const sequelize = Menu.sequelize!;
-    await sequelize.transaction(async (transaction) => {
-      for (const menuItem of menus) {
-        await (Menu as any).update(
-          { order: menuItem.order },
-          {
-            where: { id: menuItem.id },
-            transaction
+    if (!Array.isArray(menus) || menus.length === 0 ||
+        menus.some(item => !item || !Number.isSafeInteger(item.id) || item.id <= 0 ||
+          !Number.isSafeInteger(item.order) || item.order <= 0) ||
+        new Set(menus.map(item => item.id)).size !== menus.length ||
+        (move !== undefined && (!move || !Number.isSafeInteger(move.id) ||
+          (move.parent_id !== null && !Number.isSafeInteger(move.parent_id))))) {
+      return res.status(400).json({ success: false, message: 'Invalid menu order or destination.' });
+    }
+
+    const saved = await Menu.sequelize!.transaction(async (transaction) => {
+      const rows = await Menu.findAll({
+        where: { tenant_id: user.tenant_id },
+        order: [['id', 'ASC']],
+        lock: transaction.LOCK.UPDATE,
+        transaction
+      });
+      const byId = new Map(rows.map(menu => [menu.id, menu]));
+      if (menus.some(item => !byId.get(item.id)?.is_active)) return false;
+
+      if (move) {
+        const source = byId.get(move.id);
+        const parent = move.parent_id === null ? null : byId.get(move.parent_id);
+        if (!source?.is_active || source.parent_id == null || !menus.some(item => item.id === source.id) ||
+            (move.parent_id !== null && (!parent?.is_active || parent.parent_id != null || parent.id === source.id))) {
+          return false;
+        }
+
+        const updateBranch = async (menu: Menu, parentId: number | null, level: number): Promise<void> => {
+          const children = rows.filter(row => row.parent_id === menu.id);
+          await (menu as any).update({ parent_id: parentId, level }, { transaction });
+          for (const child of children) {
+            await updateBranch(child, menu.id, level + 1);
           }
-        );
+        };
+        await updateBranch(source, parent?.id ?? null, parent ? parent.level + 1 : 0);
       }
+
+      for (const item of menus) {
+        await byId.get(item.id)!.update({ order: item.order }, { transaction });
+      }
+      return true;
     });
+
+    if (!saved) {
+      return res.status(400).json({ success: false, message: 'The destination or menu no longer belongs to the current menu tree.' });
+    }
 
     res.json({
       success: true,

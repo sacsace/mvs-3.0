@@ -3,14 +3,13 @@
 Static booking website starter for the Lotus Korean Hotel brand.
 
 ## Files
-- `index.html` : main landing and booking form
+- `index.html` : main landing and reservation contact
 - `styles.css` : visual styles
-- `app.js` : basic form submission handler (client-side only)
 
 ## Deployment
 Deploy this folder to the domain `hotellotus.in`.
 
 Recommended next steps:
-- Connect the booking form to MVS public booking APIs.
+- Verify the reservations email address before publishing. Connect online booking when a public booking API is available.
 - Replace placeholder contact details.
 - Add room images and pricing.

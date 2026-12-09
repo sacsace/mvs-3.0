@@ -3,6 +3,7 @@ import { WorkAssignee, WorkAssigneeItem, Partner, Customer } from '../models';
 import { normalizePartnerCompanyName } from '../utils/partnerCompanyName';
 
 export type WorkAssigneeClientScope = {
+  userId?: number;
   /** true면 배정 고객사만 조회 */
   enforced: boolean;
   partnerIds: number[];
@@ -165,6 +166,7 @@ export async function resolveAssignedClientScope(user: any): Promise<WorkAssigne
 
   return {
     enforced: true,
+    userId: Number(user?.id),
     partnerIds,
     partnerNamesNormalized: allNameKeys,
     customerIds,
@@ -179,6 +181,10 @@ export function expenseMatchesAssignedScope(expense: any, scope: WorkAssigneeCli
   const items = expense?.items;
   if (items && typeof items === 'object' && !Array.isArray(items)) {
     meta = items.meta || {};
+  }
+  if ((meta.formType === 'petty_cash' || meta.form_type === 'petty_cash') && scope.userId &&
+      [expense.requester_id, expense.current_approver_id, meta.approvedById].some(id => Number(id) === scope.userId)) {
+    return true;
   }
 
   const partnerId = Number(meta.partnerId ?? meta.partner_id ?? 0);

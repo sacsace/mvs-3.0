@@ -1057,7 +1057,7 @@ router.get('/salary-changes/pending', async (req, res) => {
       role: String(authUser.role || ''),
       tenant_id: Number(authUser.tenant_id),
       company_id: Number(authUser.company_id),
-    });
+    }, req.query.assigned === 'true');
     return res.json({ success: true, data });
   } catch (error: any) {
     console.error('급여 변경 승인 목록 오류:', error);

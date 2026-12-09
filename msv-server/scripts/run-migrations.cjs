@@ -57,6 +57,9 @@ async function markMigrationExecuted(file) {
 const PRIORITY_MIGRATIONS = [
   '20251004202050-create-users-table.js',
   '20251004202639-create-all-tables.js',
+  '20250117000004-create-approvals-table.js',
+  // Project member creation backfills active projects before the other ALTER migrations run.
+  '20260617120000-add-is-active-to-projects-and-approvals.js',
 ];
 
 function sortMigrationFiles(allFiles) {

@@ -1,4 +1,4 @@
-﻿MVS Notifier v2.1 (Windows)
+﻿MVS Notifier v2.3 (Windows)
 ===========================
 
 Windows tray notifier for Minsub Ventures System (MVS).
@@ -40,5 +40,6 @@ Re-login / Exit
 
 Notes
 -----
-- Requires Windows 10+ PowerShell and network access to MVS API
-- After upgrade, sign in again (token storage changed)
+- Requires network access to the MVS API.
+- Before upgrading, exit the installed notifier from the tray menu.
+- Upgrading preserves your saved login and server address.

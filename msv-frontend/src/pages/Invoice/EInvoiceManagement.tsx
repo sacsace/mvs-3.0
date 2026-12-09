@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   Box,
   Card,
@@ -18,8 +18,6 @@ import {
   DialogContent,
   DialogActions,
   TextField,
-  FormControl,
-  Select,
   MenuItem,
   Alert,
   Divider,
@@ -46,7 +44,6 @@ import {
   mvsFilterFieldHeightSx,
   mvsTableHeadHighlightSx,
   mvsTableBodyRowSx } from '../../theme/mvsLayout';
-import type { SelectChangeEvent } from '@mui/material/Select';
 import {
   ReceiptLong as ReceiptLongIcon,
   Add as AddIcon,
@@ -64,15 +61,18 @@ import {
   ThumbDown as ThumbDownIcon
 } from '@mui/icons-material';
 import { useStore } from '../../store';
-import { api, accountingService } from '../../services/api';
-import { useReferenceDataStore } from '../../store/referenceDataStore';
+import { api } from '../../services/api';
 import {
   companySelectListboxSlotProps,
   companySelectNowrapSx,
   shortCompanyName,
 } from '../../utils/companyDisplayName';
-import { AxiosResponse } from 'axios';
 import { useTranslation } from 'react-i18next';
+import { useSearchParams } from 'react-router-dom';
+import EInvoiceDraftDialog from './EInvoiceDraftDialog';
+import EInvoiceIrpPortalDialog from './EInvoiceIrpPortalDialog';
+import QRCode from 'qrcode';
+import { notifyApprovalStatusChanged, subscribeApprovalStatusChanged } from '../../utils/approvalStatusSync';
 import { usePageMenuPermission } from '../../context/MenuPermissionContext';
 import { useMenuActionGuard } from '../../hooks/useMenuActionGuard';
 import {
@@ -176,41 +176,43 @@ interface EInvoice {
   createdByUserId?: number;
 }
 
-interface ProformaInvoice {
-  id: string;
-  invoiceNumber: string;
-  customer?: {
-    name: string;
-    gstin?: string;
-    address?: string;
-  };
-  customer_name?: string;
-  totalAmount: number;
-  status: string;
-  approvalStatus?: string | null;
-}
-
-const EInvoiceManagement: React.FC = () => {
+const EInvoiceManagement = () => {
+  const [searchParams, setSearchParams] = useSearchParams();
   const { t, i18n } = useTranslation();
   const { user } = useStore();
   const menuFlags = usePageMenuPermission(E_INVOICE_MENU_ROUTES);
   const createGuard = useMenuActionGuard('create', E_INVOICE_MENU_ROUTES);
   const editGuard = useMenuActionGuard('edit', E_INVOICE_MENU_ROUTES);
   const [einvoices, setEinvoices] = useState<EInvoice[]>([]);
-  const [proformaInvoices, setProformaInvoices] = useState<ProformaInvoice[]>([]);
   const [companies, setCompanies] = useState<any[]>([]);
-  const [customers, setCustomers] = useState<any[]>([]);
   const [, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [listTab, setListTab] = useState<'written' | 'pending'>('written');
-  const [isCreating, setIsCreating] = useState(false);
   const [openViewDialog, setOpenViewDialog] = useState(false);
+  const [irpPortalInvoice, setIrpPortalInvoice] = useState<EInvoice | null>(null);
   const [selectedEInvoice, setSelectedEInvoice] = useState<EInvoice | null>(null);
   const [filterStatus, setFilterStatus] = useState('all');
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedCompanyId, setSelectedCompanyId] = useState<number | ''>('');
   const [irnLoadingId, setIrnLoadingId] = useState<string | null>(null);
-  const [companyUsers, setCompanyUsers] = useState<Array<{ id: number; username: string; email: string }>>([]);
+  const approvalInFlight = useRef(new Set<string>());
+  const [approvalLoadingIds, setApprovalLoadingIds] = useState<string[]>([]);
+  const listRevision = useRef(0);
+  const [signedQr, setSignedQr] = useState<{ value: string; url: string }>();
+  const signedQrValue = openViewDialog ? selectedEInvoice?.qrCode : undefined;
+  useEffect(() => {
+    if (!signedQrValue) return;
+    let active = true;
+    QRCode.toDataURL(signedQrValue, { width: 220, margin: 4 })
+      .then((url: string) => { if (active) setSignedQr({ value: signedQrValue, url }); })
+      .catch(() => { if (active) setSignedQr({ value: signedQrValue, url: '' }); });
+    return () => { active = false; };
+  }, [signedQrValue]);
+  const closeDraft = () => setSearchParams(current => {
+    const next = new URLSearchParams(current);
+    next.delete('create');
+    return next;
+  }, { replace: true });
 
   const companyFilterOptions = useMemo(() => {
     const list = companies
@@ -260,9 +262,15 @@ const EInvoiceManagement: React.FC = () => {
 
   const normalizeEInvoice = (raw: any): EInvoice => {
     const customer = raw?.customer ?? null;
-    const buyer = normalizeParty(customer, t('eInvoiceManagement.defaults.unspecified'));
+    const payload = raw?.gst_einvoice_payload;
+    const fromIrpParty = (party: any) => party && ({
+      name: party.LglNm,
+      gstin: party.Gstin,
+      address: [party.Addr1, party.Loc, party.Pin].filter(Boolean).join(', '),
+    });
+    const buyer = normalizeParty({ ...customer, ...fromIrpParty(payload?.BuyerDtls) }, t('eInvoiceManagement.defaults.unspecified'));
     const seller = normalizeParty(
-      companies.find((company) => company.id === raw?.company_id),
+      fromIrpParty(payload?.SellerDtls) ?? companies.find((company) => company.id === raw?.company_id),
       t('eInvoiceManagement.defaults.company')
     );
     const gstIrn = String(raw?.gst_irn ?? '');
@@ -274,12 +282,20 @@ const EInvoiceManagement: React.FC = () => {
       qrCode: String(raw?.signed_qr_code ?? raw?.qr_code ?? ''),
       seller,
       buyer,
-      items: normalizeInvoiceItems(raw?.items ?? []),
+      items: normalizeInvoiceItems(raw?.items ?? []).map((item, index) => {
+        const line = payload?.ItemList?.[index];
+        if (!line) return item;
+        return {
+          ...item, unit: String(line.Unit ?? item.unit),
+          cgstAmount: Number(line.CgstAmt ?? 0), sgstAmount: Number(line.SgstAmt ?? 0),
+          igstAmount: Number(line.IgstAmt ?? 0), cessAmount: Number(line.CesAmt ?? 0),
+        };
+      }),
       subtotal: Number(raw?.subtotal ?? 0),
-      cgstTotal: Number(raw?.cgst_total ?? 0),
-      sgstTotal: Number(raw?.sgst_total ?? 0),
-      igstTotal: Number(raw?.igst_total ?? 0),
-      cessTotal: Number(raw?.cess_total ?? 0),
+      cgstTotal: Number(payload?.ValDtls?.CgstVal ?? raw?.cgst_total ?? 0),
+      sgstTotal: Number(payload?.ValDtls?.SgstVal ?? raw?.sgst_total ?? 0),
+      igstTotal: Number(payload?.ValDtls?.IgstVal ?? raw?.igst_total ?? 0),
+      cessTotal: Number(payload?.ValDtls?.CesVal ?? raw?.cess_total ?? 0),
       totalAmount: Number(raw?.total_amount ?? 0),
       transactionType: (raw?.transaction_type ?? 'B2B') as EInvoice['transactionType'],
       irpStatus,
@@ -304,85 +320,37 @@ const EInvoiceManagement: React.FC = () => {
     };
   };
 
-  const normalizeProformaInvoice = (raw: any): ProformaInvoice => {
-    const customer = raw?.customer ?? null;
-    const customerName = customer?.name ?? raw?.customer_name ?? t('eInvoiceManagement.defaults.unspecified');
-    return {
-      id: String(raw?.id ?? ''),
-      invoiceNumber: String(raw?.invoice_number ?? raw?.invoiceNumber ?? ''),
-      customer: {
-        name: String(customerName),
-        gstin: String(customer?.gstin ?? ''),
-        address: String(customer?.address ?? '')
-      },
-      customer_name: raw?.customer_name,
-      totalAmount: Number(raw?.total_amount ?? raw?.totalAmount ?? 0),
-      status: String(raw?.status ?? 'draft'),
-      approvalStatus: raw?.approval_status ?? null,
-    };
-  };
-
-  const loadApprovedProformas = async () => {
-    const params: Record<string, string | number> = { exclude_converted: 1 };
-    if ((user?.role === 'root' || user?.role === 'audit') && selectedCompanyId) {
-      params.company_id = selectedCompanyId;
-    }
-    const response = await api.get('/accounting/proforma-invoices', { params });
-    if (response.data.success) {
-      const normalized = (response.data.data || [])
-        .map((item: any) => normalizeProformaInvoice(item))
-        .filter(
-          (item: ProformaInvoice) =>
-            item.status !== 'converted' &&
-            (item.approvalStatus === 'approved' || item.status === 'accepted')
-        );
-      setProformaInvoices(normalized);
-    }
-  };
-
-  // 폼 상태
-  const [formData, setFormData] = useState({
-    proformaInvoiceId: '',
-    customerId: '',
-    invoiceNumber: '',
-    transactionType: 'B2B' as 'B2B' | 'B2C' | 'Export' | 'SEZ',
-    issueDate: new Date().toISOString().split('T')[0],
-    dueDate: '',
-    subtotal: 0,
-    taxAmount: 0,
-    notes: '',
-    terms: 'Payment due within 30 days of invoice date.',
-    approverUserId: '' as number | ''
-  });
-
   // 데이터 로드
   useEffect(() => {
     if (menuFlags.menusLoading || !menuFlags.canRead) return;
-    const fetchData = async () => {
-      setLoading(true);
+    const controller = new AbortController();
+    let inFlight = false;
+    const fetchData = async (silent = false) => {
+      if (inFlight || controller.signal.aborted) return;
+      inFlight = true;
+      const revision = listRevision.current;
+      if (!silent) setLoading(true);
       try {
         const params: any = {};
         if ((user?.role === 'root' || user?.role === 'audit') && selectedCompanyId) {
           params.company_id = selectedCompanyId;
         }
         
-        const [einvoicesResponse, , customersResponse] = await Promise.all([
-          api.get('/accounting/e-invoices', { params }),
-          loadApprovedProformas(),
-          api.get('/customers')
-        ]);
+        const einvoicesResponse = await api.get('/accounting/e-invoices', { params, signal: controller.signal });
 
-        if (einvoicesResponse.data.success) {
-          const normalized = (einvoicesResponse.data.data || []).map((item: any) => normalizeEInvoice(item));
+        if (einvoicesResponse.data.success && !controller.signal.aborted && revision === listRevision.current) {
+          const normalized: EInvoice[] = (einvoicesResponse.data.data || []).map((item: any) => normalizeEInvoice(item));
           setEinvoices(normalized);
-        }
-        if (customersResponse.data.success) {
-          setCustomers(customersResponse.data.data || []);
+          setSelectedEInvoice(current => {
+            const updated = normalized.find(invoice => invoice.id === current?.id);
+            return updated ? { ...current, ...updated } : current;
+          });
         }
       } catch {
-        setError(t('eInvoiceManagement.errors.loadData'));
+        if (!silent && !controller.signal.aborted) setError(t('eInvoiceManagement.errors.loadData'));
       } finally {
-        setLoading(false);
+        inFlight = false;
+        if (!silent && !controller.signal.aborted) setLoading(false);
       }
     };
 
@@ -390,33 +358,16 @@ const EInvoiceManagement: React.FC = () => {
     if (user?.role === 'root' || user?.role === 'audit') {
       loadCompanies();
     }
+    const refresh = () => { if (document.visibilityState === 'visible') void fetchData(true); };
+    const unsubscribe = subscribeApprovalStatusChanged(refresh);
+    const timer = window.setInterval(refresh, 10_000);
+    return () => {
+      controller.abort();
+      unsubscribe();
+      window.clearInterval(timer);
+    };
   // eslint-disable-next-line react-hooks/exhaustive-deps -- normalize*, t, user.role는 초기 로드 시점 기준
   }, [selectedCompanyId, menuFlags.menusLoading, menuFlags.canRead]);
-
-  useEffect(() => {
-    if (menuFlags.menusLoading || createGuard.allowed) return;
-    if (isCreating) setIsCreating(false);
-  }, [menuFlags.menusLoading, createGuard.allowed, isCreating]);
-
-  useEffect(() => {
-    const loadUsers = async () => {
-      if (!user?.company_id) {
-        setCompanyUsers([]);
-        return;
-      }
-      try {
-        const users = await useReferenceDataStore.getState().fetchUsers({ company_id: Number(user.company_id) });
-        setCompanyUsers(
-          users
-            .filter((u: any) => u.status === 'active')
-            .map((u: any) => ({ id: u.id, username: u.username || u.userid || '', email: u.email || '' }))
-        );
-      } catch {
-      /* ignore */
-    }
-    };
-    loadUsers();
-  }, [user?.company_id]);
 
   const loadCompanies = async () => {
     try {
@@ -433,105 +384,12 @@ const EInvoiceManagement: React.FC = () => {
     !e.approvalStatus || e.approvalStatus === 'approved';
 
   // E-Invoice 생성
-  const handleCreate = async () => {
-    if (!createGuard.guard()) return;
-    try {
-      if (formData.approverUserId === '') {
-        setError(t('eInvoiceManagement.errors.selectApprover'));
-        return;
-      }
-      let response: AxiosResponse<any>;
-      if (formData.proformaInvoiceId) {
-        response = await api.post(
-          `/accounting/proforma-invoices/${formData.proformaInvoiceId}/create-e-invoice`,
-          {
-            issueDate: formData.issueDate,
-            dueDate: formData.dueDate,
-            notes: formData.notes,
-            terms: formData.terms,
-            transactionType: formData.transactionType,
-            approver_user_id: Number(formData.approverUserId)
-          }
-        );
-      } else {
-        if (!formData.customerId) {
-          setError(t('eInvoiceManagement.errors.selectProformaOrCustomer'));
-          return;
-        }
-        const subtotal = Number(formData.subtotal || 0);
-        const taxAmount = Number(formData.taxAmount || 0);
-        const totalAmount = subtotal + taxAmount;
-        response = await api.post('/accounting/e-invoices', {
-          customer_id: Number(formData.customerId),
-          invoice_number: formData.invoiceNumber?.trim() || undefined,
-          invoice_date: formData.issueDate,
-          due_date: formData.dueDate || formData.issueDate,
-          subtotal,
-          tax_amount: taxAmount,
-          total_amount: totalAmount,
-          notes: formData.notes,
-          status: 'draft',
-          transaction_type: formData.transactionType,
-          items: [],
-          approver_user_id: Number(formData.approverUserId)
-        });
-      }
-      if (response.data.success) {
-        setEinvoices(prev => [normalizeEInvoice(response.data.data), ...prev]);
-        setIsCreating(false);
-        setFormData({
-          proformaInvoiceId: '',
-          customerId: '',
-          invoiceNumber: '',
-          transactionType: 'B2B',
-          issueDate: new Date().toISOString().split('T')[0],
-          dueDate: '',
-          subtotal: 0,
-          taxAmount: 0,
-          notes: '',
-          terms: 'Payment due within 30 days of invoice date.',
-          approverUserId: ''
-        });
-        // 데이터 새로고침
-        const params: any = {};
-        if ((user?.role === 'root' || user?.role === 'audit') && selectedCompanyId) {
-          params.company_id = selectedCompanyId;
-        }
-        const einvoicesResponse = await api.get('/accounting/e-invoices', { params });
-        if (einvoicesResponse.data.success) {
-          const normalized = (einvoicesResponse.data.data || []).map((item: any) => normalizeEInvoice(item));
-          setEinvoices(normalized);
-        }
-      }
-    } catch {
-      setError(t('eInvoiceManagement.errors.createEInvoice'));
-    }
-  };
-
-  // 작성 취소
-  const handleCancelCreate = () => {
-    setIsCreating(false);
-    setFormData({
-      proformaInvoiceId: '',
-      customerId: '',
-      invoiceNumber: '',
-      transactionType: 'B2B',
-      issueDate: new Date().toISOString().split('T')[0],
-      dueDate: '',
-      subtotal: 0,
-      taxAmount: 0,
-      notes: '',
-      terms: 'Payment due within 30 days of invoice date.',
-      approverUserId: ''
-    });
-  };
-
-  // 상태 업데이트
   const handleStatusUpdate = async (id: string, status: string) => {
     if (!editGuard.guard()) return;
     try {
       const response = await api.put(`/accounting/e-invoices/${id}/status`, { status });
       if (response.data.success) {
+        listRevision.current += 1;
         setEinvoices(prev => prev.map(einvoice => 
           einvoice.id === id ? { ...einvoice, status: status as any } : einvoice
         ));
@@ -547,15 +405,20 @@ const EInvoiceManagement: React.FC = () => {
     setIrnLoadingId(id);
     setError('');
     try {
-      const response = await api.post(`/accounting/e-invoices/${id}/generate-irn`);
+      const response = await api.post(`/accounting/e-invoices/${id}/generate-irn`, undefined, {
+        headers: { 'x-skip-error-popup': 'true' },
+      });
       if (response.data.success) {
+        listRevision.current += 1;
         const normalized = normalizeEInvoice(response.data.data);
         setEinvoices((prev) => prev.map((e) => (e.id === id ? normalized : e)));
         setSelectedEInvoice((sel) => (sel?.id === id ? normalized : sel));
+        setIrpPortalInvoice(null);
+        notifyApprovalStatusChanged({ documentId: id, status: 'irn_generated', type: 'e_invoice' });
       }
     } catch (err: any) {
       const msg = err?.response?.data?.message || t('eInvoiceManagement.errors.generateIrn');
-      setError(msg);
+      throw new Error(msg);
     } finally {
       setIrnLoadingId(null);
     }
@@ -567,6 +430,7 @@ const EInvoiceManagement: React.FC = () => {
     try {
       const response = await api.post(`/accounting/e-invoices/${eInvoiceId}/create-eway-bill`);
       if (response.data.success) {
+        listRevision.current += 1;
         setEinvoices(prev => prev.map(einvoice => 
           einvoice.id === eInvoiceId 
             ? { ...einvoice, ewayBillId: response.data.data.id }
@@ -677,43 +541,28 @@ const EInvoiceManagement: React.FC = () => {
     });
   }, [einvoices, filterStatus, searchTerm, listTab, user?.id]);
 
-  const handleApproveInvoice = async (id: string) => {
-    if (!editGuard.guard()) return;
+  const handleApprovalDecision = async (id: string, action: 'approve' | 'reject') => {
+    if (!editGuard.guard() || approvalInFlight.current.has(id)) return;
+    approvalInFlight.current.add(id);
+    setApprovalLoadingIds(Array.from(approvalInFlight.current));
     try {
-      const res = await accountingService.approveInvoice(Number(id));
-      if (res?.success) {
-        setError('');
-        const params: any = {};
-        if ((user?.role === 'root' || user?.role === 'audit') && selectedCompanyId) {
-          params.company_id = selectedCompanyId;
-        }
-        const r = await api.get('/accounting/e-invoices', { params });
-        if (r.data.success) {
-          setEinvoices((r.data.data || []).map((item: any) => normalizeEInvoice(item)));
-        }
+      const { data } = await api.post(`/accounting/e-invoices/${id}/${action}`);
+      const status = data?.data?.approval_status;
+      if (!data?.success || (status !== 'approved' && status !== 'rejected')) {
+        setError(t('eInvoiceManagement.errors.updateStatus'));
+        return;
       }
+      listRevision.current += 1;
+      setError('');
+      const applyDecision = (invoice: EInvoice) => invoice.id === id ? { ...invoice, approvalStatus: status } : invoice;
+      setEinvoices(previous => previous.map(applyDecision));
+      setSelectedEInvoice(current => current ? applyDecision(current) : current);
+      notifyApprovalStatusChanged({ documentId: id, status, type: 'e_invoice' });
     } catch (e: any) {
       setError(e?.response?.data?.message || t('eInvoiceManagement.errors.updateStatus'));
-    }
-  };
-
-  const handleRejectInvoice = async (id: string) => {
-    if (!editGuard.guard()) return;
-    try {
-      const res = await accountingService.rejectInvoice(Number(id));
-      if (res?.success) {
-        setError('');
-        const params: any = {};
-        if ((user?.role === 'root' || user?.role === 'audit') && selectedCompanyId) {
-          params.company_id = selectedCompanyId;
-        }
-        const r = await api.get('/accounting/e-invoices', { params });
-        if (r.data.success) {
-          setEinvoices((r.data.data || []).map((item: any) => normalizeEInvoice(item)));
-        }
-      }
-    } catch (e: any) {
-      setError(e?.response?.data?.message || t('eInvoiceManagement.errors.updateStatus'));
+    } finally {
+      approvalInFlight.current.delete(id);
+      setApprovalLoadingIds(Array.from(approvalInFlight.current));
     }
   };
 
@@ -815,11 +664,6 @@ const EInvoiceManagement: React.FC = () => {
         description={t('eInvoiceManagement.description')}
         mb={2}
         actions={
-          isCreating ? (
-            <Button variant="outlined" onClick={handleCancelCreate} sx={mvsBodyOutlinedBtnSx}>
-              {t('common.back')}
-            </Button>
-          ) : (
             <Box sx={{ display: 'flex', gap: 1, alignItems: 'center', flexWrap: 'wrap' }}>
               {(user?.role === 'root' || user?.role === 'audit') && (
                 <Autocomplete
@@ -859,18 +703,56 @@ const EInvoiceManagement: React.FC = () => {
                     startIcon={<AddIcon fontSize="small" />}
                     onClick={() => {
                       if (!createGuard.guard()) return;
-                      setIsCreating(true);
+                      setSearchParams(current => {
+                        const next = new URLSearchParams(current);
+                        next.set('create', '1');
+                        return next;
+                      }, { replace: true });
                     }}
                     sx={mvsBodyPrimaryBtnSx}
                   >
-                    {t('eInvoiceManagement.actions.newEInvoice')}
+                    {t('eInvoiceManagement.actions.newInvoice')}
                   </MenuPermissionButton>
                 </span>
               </Tooltip>
             </Box>
-          )
         }
       />
+
+      {irpPortalInvoice && (
+        <EInvoiceIrpPortalDialog invoice={irpPortalInvoice} onClose={() => setIrpPortalInvoice(null)}
+          onApiIssue={() => handleGenerateIrn(irpPortalInvoice.id)}
+          onImported={(result) => {
+            listRevision.current += 1;
+            const applyResult = (invoice: EInvoice): EInvoice => invoice.id === irpPortalInvoice.id ? {
+              ...invoice,
+              irn: result.gst_irn,
+              gstAckNo: result.gst_ack_no,
+              gstAckDate: result.gst_ack_date,
+              qrCode: result.signed_qr_code,
+              status: result.status,
+              irpStatus: result.irp_status,
+              irpLastError: '',
+            } : invoice;
+            setEinvoices(previous => previous.map(applyResult));
+            setSelectedEInvoice(current => current ? applyResult(current) : current);
+            setError('');
+            setIrpPortalInvoice(null);
+            notifyApprovalStatusChanged({ documentId: irpPortalInvoice.id, status: 'irn_generated', type: 'e_invoice' });
+          }} />
+      )}
+      {searchParams.get('create') === '1' && menuFlags.canCreate && (
+        <EInvoiceDraftDialog onClose={closeDraft} onCreated={(row) => {
+          listRevision.current += 1;
+          const created = normalizeEInvoice(row);
+          setEinvoices(previous => [created, ...previous.filter(item => item.id !== created.id)]);
+          setListTab('written');
+          setFilterStatus('all');
+          setSearchTerm('');
+          setSelectedCompanyId('');
+          closeDraft();
+        }} />
+      )}
 
       {error && (
         <Alert severity="error" sx={{ mb: 3 }} onClose={() => setError('')}>
@@ -884,218 +766,6 @@ const EInvoiceManagement: React.FC = () => {
         </Alert>
       )}
 
-      {isCreating ? (
-              <Card elevation={0} sx={mvsBodyCardSx}>
-                <CardContent sx={{ px: { xs: 2, sm: 2.5 }, py: 2.5 }}>
-                  <Typography variant="subtitle1" sx={{ fontWeight: 700, letterSpacing: '-0.01em', mb: 3 }}>
-                    {t('eInvoiceManagement.create.title')}
-                  </Typography>
-                  <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-                    <FormControl fullWidth>
-                      <Typography variant="body2" sx={{ mb: 0.5, color: 'text.secondary', fontSize: '0.875rem' }}>
-                        {t('eInvoiceManagement.create.selectProforma')}
-                      </Typography>
-                      <Select
-                        value={formData.proformaInvoiceId}
-                        onChange={(e) => setFormData(prev => ({ ...prev, proformaInvoiceId: e.target.value }))}
-                        displayEmpty
-                        renderValue={(value) => {
-                          if (!value) return t('eInvoiceManagement.create.selectProforma');
-                          const selected = proformaInvoices.find((item) => item.id === value);
-                          const customerName = selected?.customer?.name || selected?.customer_name || t('eInvoiceManagement.defaults.unspecified');
-                          return selected ? `${selected.invoiceNumber} - ${customerName}` : String(value);
-                        }}
-                      >
-                        <MenuItem value="">{t('eInvoiceManagement.create.none')}</MenuItem>
-                        {proformaInvoices.map((proformaInvoice) => (
-                          <MenuItem key={proformaInvoice.id} value={proformaInvoice.id}>
-                            {proformaInvoice.invoiceNumber} - {(proformaInvoice.customer?.name || proformaInvoice.customer_name || t('eInvoiceManagement.defaults.unspecified'))}
-                          </MenuItem>
-                        ))}
-                      </Select>
-                    </FormControl>
-
-                    <FormControl fullWidth>
-                      <Typography variant="body2" sx={{ mb: 0.5, color: 'text.secondary', fontSize: '0.875rem' }}>
-                        {t('eInvoiceManagement.create.selectCustomer')}
-                      </Typography>
-                      <Select
-                        value={formData.customerId}
-                        onChange={(e) => setFormData(prev => ({ ...prev, customerId: e.target.value }))}
-                        displayEmpty
-                        renderValue={(value) => {
-                          if (!value) return t('eInvoiceManagement.create.selectCustomer');
-                          const selected = customers.find((item) => String(item.id) === String(value));
-                          return selected ? selected.name : String(value);
-                        }}
-                      >
-                        <MenuItem value="">{t('eInvoiceManagement.create.none')}</MenuItem>
-                        {customers.map((customer) => (
-                          <MenuItem key={customer.id} value={String(customer.id)}>
-                            {customer.name}
-                          </MenuItem>
-                        ))}
-                      </Select>
-                    </FormControl>
-
-                    <Box>
-                      <Typography variant="body2" sx={{ mb: 0.5, color: 'text.secondary', fontSize: '0.875rem' }}>
-                        {t('eInvoiceManagement.create.invoiceNumberOptional')}
-                      </Typography>
-                      <TextField
-                        fullWidth
-                        placeholder={t('eInvoiceManagement.create.invoiceNumberPlaceholder')}
-                        value={formData.invoiceNumber}
-                        onChange={(e) => setFormData(prev => ({ ...prev, invoiceNumber: e.target.value }))}
-                      />
-                    </Box>
-                    
-                    <FormControl fullWidth>
-                      <Typography variant="body2" sx={{ mb: 0.5, color: 'text.secondary', fontSize: '0.875rem' }}>
-                        {t('eInvoiceManagement.create.transactionType')}
-                      </Typography>
-                      <Select
-                        value={formData.transactionType}
-                        onChange={(e) => setFormData(prev => ({ ...prev, transactionType: e.target.value as any }))}
-                        displayEmpty
-                      >
-                        <MenuItem value="B2B">{t('eInvoiceManagement.transactionType.b2b')}</MenuItem>
-                        <MenuItem value="B2C">{t('eInvoiceManagement.transactionType.b2c')}</MenuItem>
-                        <MenuItem value="Export">{t('eInvoiceManagement.transactionType.export')}</MenuItem>
-                        <MenuItem value="SEZ">{t('eInvoiceManagement.transactionType.sez')}</MenuItem>
-                      </Select>
-                    </FormControl>
-                    
-                    <Box>
-                      <Typography variant="body2" sx={{ mb: 0.5, color: 'text.secondary', fontSize: '0.875rem' }}>
-                        {t('eInvoiceManagement.create.issueDate')}
-                      </Typography>
-                      <TextField
-                        fullWidth
-                        type="date"
-                        value={formData.issueDate}
-                        onChange={(e) => setFormData(prev => ({ ...prev, issueDate: e.target.value }))}
-                      />
-                    </Box>
-                    
-                    <Box>
-                      <Typography variant="body2" sx={{ mb: 0.5, color: 'text.secondary', fontSize: '0.875rem' }}>
-                        {t('eInvoiceManagement.create.dueDate')}
-                      </Typography>
-                      <TextField
-                        fullWidth
-                        type="date"
-                        value={formData.dueDate}
-                        onChange={(e) => setFormData(prev => ({ ...prev, dueDate: e.target.value }))}
-                      />
-                    </Box>
-
-                    <Box>
-                      <Typography variant="body2" sx={{ mb: 0.5, color: 'text.secondary', fontSize: '0.875rem' }}>
-                        {t('eInvoiceManagement.create.subtotal')}
-                      </Typography>
-                      <TextField
-                        fullWidth
-                        type="number"
-                        value={formData.subtotal}
-                        onChange={(e) => setFormData(prev => ({ ...prev, subtotal: Number(e.target.value || 0) }))}
-                      />
-                    </Box>
-
-                    <Box>
-                      <Typography variant="body2" sx={{ mb: 0.5, color: 'text.secondary', fontSize: '0.875rem' }}>
-                        {t('eInvoiceManagement.create.taxAmount')}
-                      </Typography>
-                      <TextField
-                        fullWidth
-                        type="number"
-                        value={formData.taxAmount}
-                        onChange={(e) => setFormData(prev => ({ ...prev, taxAmount: Number(e.target.value || 0) }))}
-                      />
-                    </Box>
-                    
-                    <Box>
-                      <Typography variant="body2" sx={{ mb: 0.5, color: 'text.secondary', fontSize: '0.875rem' }}>
-                        {t('eInvoiceManagement.create.notes')}
-                      </Typography>
-                      <TextField
-                        fullWidth
-                        multiline
-                        rows={3}
-                        value={formData.notes}
-                        onChange={(e) => setFormData(prev => ({ ...prev, notes: e.target.value }))}
-                      />
-                    </Box>
-                    
-                    <Box>
-                      <Typography variant="body2" sx={{ mb: 0.5, color: 'text.secondary', fontSize: '0.875rem' }}>
-                        {t('eInvoiceManagement.create.terms')}
-                      </Typography>
-                      <TextField
-                        fullWidth
-                        multiline
-                        rows={2}
-                        value={formData.terms}
-                        onChange={(e) => setFormData(prev => ({ ...prev, terms: e.target.value }))}
-                      />
-                    </Box>
-
-                    <FormControl fullWidth>
-                      <Typography variant="body2" sx={{ mb: 0.5, color: 'text.secondary', fontSize: '0.875rem' }}>
-                        {t('eInvoiceManagement.approval.approver')} *
-                      </Typography>
-                      <Select<number | ''>
-                        displayEmpty
-                        value={formData.approverUserId === '' ? '' : formData.approverUserId}
-                        onChange={(e: SelectChangeEvent<number | ''>) => {
-                          const raw = e.target.value as string | number | '';
-                          setFormData((prev) => ({
-                            ...prev,
-                            approverUserId: raw === '' ? '' : Number(raw)
-                          }));
-                        }}
-                        renderValue={(selected: number | '' | undefined) => {
-                          if (selected === '' || selected === undefined) {
-                            return (
-                              <Typography color="text.secondary">
-                                {t('eInvoiceManagement.approval.selectApprover')}
-                              </Typography>
-                            );
-                          }
-                          const u = companyUsers.find((x) => x.id === selected);
-                          return u ? `${u.username} (${u.email})` : String(selected);
-                        }}
-                      >
-                        <MenuItem value="">
-                          <Typography color="text.secondary">{t('eInvoiceManagement.approval.selectApprover')}</Typography>
-                        </MenuItem>
-                        {companyUsers.map((u) => (
-                          <MenuItem key={u.id} value={u.id}>
-                            {u.username} ({u.email})
-                          </MenuItem>
-                        ))}
-                      </Select>
-                    </FormControl>
-                    
-                    <Box sx={{ display: 'flex', justifyContent: 'flex-end', gap: 2, mt: 2 }}>
-                      <Button variant="outlined" onClick={handleCancelCreate} sx={mvsBodyOutlinedBtnSx}>
-                        {t('common.cancel')}
-                      </Button>
-                      <MenuPermissionButton
-                        permissionAction="create"
-                        menuRoutes={E_INVOICE_MENU_ROUTES}
-                        variant="contained"
-                        disableElevation
-                        onClick={handleCreate}
-                        sx={mvsBodyPrimaryBtnSx}
-                      >
-                        {t('common.create')}
-                      </MenuPermissionButton>
-                    </Box>
-                  </Box>
-                </CardContent>
-              </Card>
-      ) : (
         <>
           <Card elevation={0} sx={{ ...mvsBodyCardSx, mb: 3 }}>
             <Tabs
@@ -1349,7 +1019,7 @@ const EInvoiceManagement: React.FC = () => {
                             <Tooltip
                               title={
                                 editGuard.tooltipTitle ||
-                                (!isEInvoiceExportAllowed(einvoice)
+                                (einvoice.approvalStatus !== 'approved'
                                   ? t('eInvoiceManagement.approval.needApprovalForIrn')
                                   : t('eInvoiceManagement.actions.generateIrn'))
                               }
@@ -1362,9 +1032,10 @@ const EInvoiceManagement: React.FC = () => {
                                   disabled={editGuard.mergeDisabled(
                                     irnLoadingId === einvoice.id ||
                                       einvoice.irpStatus === 'submitted' ||
-                                      !isEInvoiceExportAllowed(einvoice)
+                                      einvoice.status === 'cancelled' ||
+                                      einvoice.approvalStatus !== 'approved'
                                   )}
-                                  onClick={() => handleGenerateIrn(einvoice.id)}
+                                  onClick={() => { if (editGuard.guard()) setIrpPortalInvoice(einvoice); }}
                                   sx={{ minHeight: 28, py: 0.25, px: 1, fontSize: '0.6875rem', borderRadius: '8px' }}
                                 >
                                   {irnLoadingId === einvoice.id ? '…' : 'IRN'}
@@ -1379,8 +1050,8 @@ const EInvoiceManagement: React.FC = () => {
                                   <IconButton
                                     size="small"
                                     color="success"
-                                    disabled={editGuard.disabled}
-                                    onClick={() => void handleApproveInvoice(einvoice.id)}
+                                    disabled={editGuard.disabled || approvalLoadingIds.includes(einvoice.id)}
+                                    onClick={() => void handleApprovalDecision(einvoice.id, 'approve')}
                                   >
                                     <ThumbUpIcon />
                                   </IconButton>
@@ -1391,8 +1062,8 @@ const EInvoiceManagement: React.FC = () => {
                                   <IconButton
                                     size="small"
                                     color="error"
-                                    disabled={editGuard.disabled}
-                                    onClick={() => void handleRejectInvoice(einvoice.id)}
+                                    disabled={editGuard.disabled || approvalLoadingIds.includes(einvoice.id)}
+                                    onClick={() => void handleApprovalDecision(einvoice.id, 'reject')}
                                   >
                                     <ThumbDownIcon />
                                   </IconButton>
@@ -1426,7 +1097,7 @@ const EInvoiceManagement: React.FC = () => {
                               <IconButton
                                 size="small"
                                 onClick={() => handleStatusUpdate(einvoice.id, 'cancelled')}
-                                disabled={editGuard.mergeDisabled(einvoice.status === 'cancelled')}
+                                disabled={editGuard.mergeDisabled(einvoice.status === 'cancelled' || !!einvoice.irn || einvoice.irpStatus === 'submitted')}
                               >
                                 <CancelIcon />
                               </IconButton>
@@ -1442,7 +1113,6 @@ const EInvoiceManagement: React.FC = () => {
             )}
           </Box>
         </>
-      )}
 
       {/* E-Invoice 상세 보기 다이얼로그 */}
       <Dialog open={openViewDialog} onClose={() => setOpenViewDialog(false)} maxWidth="lg" fullWidth>
@@ -1609,15 +1279,11 @@ const EInvoiceManagement: React.FC = () => {
                   bgcolor: '#f5f5f5'
                 }}>
                   {selectedEInvoice.qrCode ? (
-                    <Box sx={{ maxWidth: 360, mx: 'auto' }}>
-                      <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mb: 1, wordBreak: 'break-all' }}>
-                        SignedQRCode (Base64, NIC)
-                      </Typography>
-                      <Typography variant="body2" sx={{ fontFamily: 'monospace', fontSize: 11, wordBreak: 'break-all' }}>
-                        {selectedEInvoice.qrCode.slice(0, 200)}
-                        {selectedEInvoice.qrCode.length > 200 ? '…' : ''}
-                      </Typography>
-                    </Box>
+                    signedQr?.value !== selectedEInvoice.qrCode
+                      ? <Typography variant="body2">{t('common.loading')}</Typography>
+                      : signedQr.url
+                        ? <Box component="img" src={signedQr.url} alt={t('eInvoiceManagement.detail.qrTitle')} sx={{ maxWidth: '100%' }} />
+                        : <Typography variant="body2" color="error">{t('common.error')}</Typography>
                   ) : (
                     <Typography variant="body2" color="text.secondary">
                       {t('eInvoiceManagement.irp.pendingIrn')}

@@ -1,4 +1,4 @@
-﻿# MVS Desktop Notifier (v2.1)
+﻿# MVS Desktop Notifier (v2.3)
 
 Windows 트레이 알림 프로그램입니다. 브라우저를 켜지 않아도 Toast/트레이로 MVS 알림을 받습니다.
 

@@ -49,6 +49,8 @@ import {
   MeasuringStrategy,
   PointerSensor,
   closestCenter,
+  pointerWithin,
+  useDroppable,
   defaultDropAnimationSideEffects,
   useSensor,
   useSensors,
@@ -83,6 +85,22 @@ import { isRemovedNavMenuRoute } from '../../utils/isRemovedNavMenuRoute';
 /** 핸들 | 펼침 | 메뉴명 | 권한 — 행 높이 고정이 DnD 부드러움의 핵심 */
 const MENU_ROW_GRID_COLUMNS = '22px 22px minmax(12ch, 1fr) auto';
 const MENU_ROW_HEIGHT = 40;
+
+const ROOT_MENU_DROP_ID = 'move-menu-to-root';
+
+const RootMenuDropTarget = ({ label }: { label: string }) => {
+  const { setNodeRef, isOver } = useDroppable({ id: ROOT_MENU_DROP_ID });
+  return (
+    <Box ref={setNodeRef} sx={{
+      px: 1.5, py: 1, mb: 0.75, textAlign: 'center', typography: 'body2',
+      position: 'sticky', top: 0, zIndex: 2,
+      border: '1px dashed', borderColor: 'primary.main', borderRadius: 1,
+      bgcolor: isOver ? 'action.selected' : 'background.paper', color: 'primary.main'
+    }}>
+      {label}
+    </Box>
+  );
+};
 
 const filterOutRemovedMenus = (menus: Menu[]): Menu[] =>
   menus
@@ -1034,7 +1052,7 @@ const MenuPermissionManagement: React.FC = () => {
   };
 
   // 메뉴 순서 저장 및 사이드바 업데이트 (드래그앤드롭)
-  const saveMenuOrder = async (newMenuList: Menu[]) => {
+  const saveMenuOrder = async (newMenuList: Menu[], move?: { id: number; parent_id: number | null }) => {
     const orderedList = applyMenuOrderIndexes(newMenuList);
     setMenuList(orderedList);
 
@@ -1053,13 +1071,13 @@ const MenuPermissionManagement: React.FC = () => {
 
     // 서버에 순서 저장
     try {
-      await api.put('/menus/order', { menus: menuOrders });
+      await api.put('/menus/order', { menus: menuOrders, move });
       
       // 사이드바 메뉴 즉시 업데이트
       setMenus(orderedList);
-    } catch {
-      // 실패 시 서버 상태로 복구
-      void reloadAllMenus();
+    } catch (error) {
+      await reloadAllMenus();
+      showErrorPopup(error, t('menuPermissionManagement.permissionsSaveFailed'));
     }
   };
 
@@ -1080,6 +1098,14 @@ const MenuPermissionManagement: React.FC = () => {
   /** 같은 부모 형제끼리만 충돌 — 하위 드래그 시 상위가 끌려가지 않음 */
   const menuCollisionDetection = useCallback<CollisionDetection>((args) => {
     const activeGroup = args.active.data.current?.parentGroupId as string | undefined;
+    if (activeGroup && activeGroup !== 'root') {
+      const rootTargets = args.droppableContainers.filter((container) =>
+        container.id === ROOT_MENU_DROP_ID ||
+        (container.data.current?.parentGroupId === 'root' && String(container.id) !== activeGroup.slice(7))
+      );
+      const rootHit = pointerWithin({ ...args, droppableContainers: rootTargets });
+      if (rootHit.length) return rootHit;
+    }
     const sameGroup = args.droppableContainers.filter((container) => {
       const group = container.data.current?.parentGroupId as string | undefined;
       return activeGroup != null && group === activeGroup;
@@ -1156,19 +1182,36 @@ const MenuPermissionManagement: React.FC = () => {
   }, []);
 
   const handleMenuDragEnd = useCallback(
-    async (_event: DragEndEvent) => {
+    async ({ active, over }: DragEndEvent) => {
       document.body.style.cursor = '';
       setActiveDragMenuId(null);
       lastDragOverIdRef.current = null;
 
       const snapshot = menuListBeforeDragRef.current;
       menuListBeforeDragRef.current = null;
-      const current = menuListRef.current;
-      if (!snapshot || JSON.stringify(snapshot) === JSON.stringify(current)) {
+      if (!snapshot) return;
+      const activeId = Number(active.id);
+      const source = findMenuSiblingContext(snapshot, activeId);
+      const target = over && over.id !== ROOT_MENU_DROP_ID
+        ? findMenuSiblingContext(snapshot, Number(over.id))
+        : null;
+      if (over && source && source.parentId != null &&
+          (over.id === ROOT_MENU_DROP_ID || (target && target.parentId == null && Number(over.id) !== source.parentId))) {
+        const parentId = over.id === ROOT_MENU_DROP_ID ? null : Number(over.id);
+        const menu = source.siblings[source.index];
+        const withoutMenu = replaceMenuSiblings(snapshot, source.parentId, source.siblings.filter(item => item.id !== activeId));
+        const parent = parentId == null ? null : findMenuInTree(withoutMenu, parentId);
+        const setDepth = (entry: Menu, level: number): Menu => ({
+          ...entry, level, children: entry.children?.map(child => setDepth(child, level + 1)),
+        });
+        const siblings = parentId == null ? withoutMenu : parent?.children ?? [];
+        const next = replaceMenuSiblings(withoutMenu, parentId, [...siblings, setDepth(menu, parentId == null ? 0 : 1)]);
+        if (parentId != null) setExpandedMenus(prev => new Set(prev).add(parentId));
+        void saveMenuOrder(next, { id: activeId, parent_id: parentId });
         return;
       }
-      // 드래그 중 이미 순서가 반영됨 — 저장만 (UI 블로킹 최소화)
-      void saveMenuOrder(current);
+      const current = menuListRef.current;
+      if (JSON.stringify(snapshot) !== JSON.stringify(current)) void saveMenuOrder(current);
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
     []
@@ -2246,6 +2289,9 @@ const MenuPermissionManagement: React.FC = () => {
                             : null),
                         }}
                       >
+                        {listDragging && activeDragLevel > 0 && (
+                          <RootMenuDropTarget label={language === 'ko' ? '최상위 메뉴로 이동' : 'Move to top level'} />
+                        )}
                         {renderMenuTree(visibleMenuList)}
                       </Box>
                       <DragOverlay

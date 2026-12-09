@@ -88,9 +88,15 @@ module.exports = {
       },
     });
 
-    await queryInterface.addIndex('project_members', ['tenant_id', 'company_id', 'project_id']);
-    await queryInterface.addIndex('project_members', ['project_id', 'user_id']);
-    await queryInterface.addIndex('project_members', ['user_id', 'is_active']);
+    // A failed backfill can leave the table and indexes in place on a retry.
+    await queryInterface.sequelize.query(`
+      CREATE INDEX IF NOT EXISTS project_members_tenant_id_company_id_project_id
+        ON project_members (tenant_id, company_id, project_id);
+      CREATE INDEX IF NOT EXISTS project_members_project_id_user_id
+        ON project_members (project_id, user_id);
+      CREATE INDEX IF NOT EXISTS project_members_user_id_is_active
+        ON project_members (user_id, is_active);
+    `);
 
     // 기존 프로젝트: project_manager + created_by 를 owner/manager 멤버로 백필
     await queryInterface.sequelize.query(`

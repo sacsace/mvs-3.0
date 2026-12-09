@@ -121,7 +121,7 @@ const buildSuggestedLines = ({
   debitAccount: string;
   creditAccount: string;
   narration?: string;
-}) => {
+}): VoucherLine[] => {
   const safeAmount = round2(amount > 0 ? amount : 0);
   return [
     {
@@ -138,7 +138,7 @@ const buildSuggestedLines = ({
       credit: safeAmount,
       narration: narration || '',
     },
-  ] as VoucherLine[];
+  ];
 };
 
 const normalizeFileName = (name: string) => String(name || '').trim().toLowerCase();
@@ -306,7 +306,7 @@ export const uploadAndGenerateAutoVoucher = async (req: RequestWithUser, res: Re
       },
     });
 
-    const suggestedLines =
+    const suggestedLines: VoucherLine[] =
       Array.isArray(brain.lines) && brain.lines.length >= 2
         ? brain.lines.map((line, index) => ({
             lineNo: Number(line.lineNo || index + 1),
@@ -322,7 +322,6 @@ export const uploadAndGenerateAutoVoucher = async (req: RequestWithUser, res: Re
             creditAccount: brain.creditAccount,
             narration: ocr.narration,
           });
-    const unresolvedLedgers = suggestedLines.filter((l) => !l.accountId && !String(l.accountName || '').trim());
     const totals = computeTotals(suggestedLines);
     const duplicateCheck = brain.duplicateCheck?.hasDuplicate
       ? brain.duplicateCheck
@@ -357,7 +356,7 @@ export const uploadAndGenerateAutoVoucher = async (req: RequestWithUser, res: Re
         confidence,
         reason: brain.reason,
         ruleName: brain.ruleName,
-        needsReview: Boolean(brain.needsReview || unresolvedLedgers.length || !suggestedLines.every((l: any) => l.accountId)),
+        needsReview: Boolean(brain.needsReview || suggestedLines.some((line) => !line.accountId)),
         validationMessages: brain.recommendation?.validation?.messages || [],
         appliedRules: brain.appliedRules,
         historicalMatches: brain.historicalMatches,

@@ -3,7 +3,7 @@
  * Always prefer accountId; name/name_en/alias lookup is secondary.
  * Never invents ledger rows.
  */
-import { Op } from 'sequelize';
+import { Op, Transaction } from 'sequelize';
 import GlAccount from '../models/GlAccount';
 
 /** English/common aliases → seeded default COA codes */
@@ -49,15 +49,18 @@ export const resolveLedgerStrict = async ({
   accountId,
   accountName,
   allowPartialName = false,
+  transaction,
 }: {
   tenantId: number;
   companyId: number;
   accountId?: number | null;
   accountName?: string | null;
   allowPartialName?: boolean;
+  transaction?: Transaction;
 }): Promise<ResolvedLedger | null> => {
   if (accountId) {
     const byId = await (GlAccount as any).findOne({
+      transaction,
       where: {
         id: accountId,
         tenant_id: tenantId,
@@ -75,6 +78,7 @@ export const resolveLedgerStrict = async ({
   const aliasCode = LEDGER_NAME_ALIASES[rawName.toLowerCase()];
   if (aliasCode) {
     const byAlias = await (GlAccount as any).findOne({
+      transaction,
       where: {
         tenant_id: tenantId,
         company_id: companyId,
@@ -87,6 +91,7 @@ export const resolveLedgerStrict = async ({
   }
 
   const byExact = await (GlAccount as any).findOne({
+    transaction,
     where: {
       tenant_id: tenantId,
       company_id: companyId,
@@ -99,6 +104,7 @@ export const resolveLedgerStrict = async ({
 
   if (allowPartialName && rawName.length >= 3) {
     const byPartial = await (GlAccount as any).findOne({
+      transaction,
       where: {
         tenant_id: tenantId,
         company_id: companyId,

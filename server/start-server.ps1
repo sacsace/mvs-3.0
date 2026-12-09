@@ -64,30 +64,38 @@ if (-not $rootPath -or -not (Test-Path -LiteralPath $msvServerAtRoot)) {
     exit 1
 }
 
-function Stop-ProcessOnPort {
-    param(
-        [int]$Port,
-        [string]$ServerName
-    )
+function Assert-MvsPortAvailable {
+    param([int]$Port)
 
-    $pids = netstat -ano | Select-String ":$Port.*LISTENING" | ForEach-Object {
-        ($_.Line -split '\s+')[-1]
-    } | Select-Object -Unique | Where-Object { $_ -match '^\d+$' }
-
-    if ($pids) {
-        Write-ColorOutput "Stopping processes on port $Port ($ServerName)..." "Yellow"
-        foreach ($processId in $pids) {
-            try {
-                Stop-Process -Id $processId -Force -ErrorAction SilentlyContinue
-                Write-ColorOutput "  Stopped process $processId" "Green"
-            } catch {
-                Write-ColorOutput "  Failed to stop ${processId}: $($_.Exception.Message)" "Red"
-            }
-        }
-        Start-Sleep -Milliseconds 500
-    } else {
-        Write-ColorOutput "Port $Port ($ServerName) is available." "Green"
+    if (netstat -ano | Select-String ("^\s*TCP\s+\S+:{0}\s+\S+\s+LISTENING\s+" -f $Port)) {
+        throw "Port $Port is already in use. Stop the existing service before starting MVS."
     }
+}
+
+function Start-MvsProcess {
+    param([string]$Service, [string]$Command)
+
+    $pidDirectory = Join-Path $rootPath 'pids'
+    New-Item -ItemType Directory -Path $pidDirectory -Force -ErrorAction Stop | Out-Null
+    $pidFile = Join-Path $pidDirectory "$Service.pid"
+    if (Test-Path -LiteralPath $pidFile) {
+        $saved = Get-Content -LiteralPath $pidFile | ConvertFrom-Json
+        $existing = Get-Process -Id $saved.ProcessId -ErrorAction SilentlyContinue
+        if ($existing -and $existing.StartTime.ToFileTimeUtc().ToString() -eq $saved.StartTime) {
+            throw "MVS $Service is already running. Use stop-server.ps1 before restarting it."
+        }
+    }
+
+    $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($Command))
+    $logDirectory = Join-Path $rootPath 'logs'
+    New-Item -ItemType Directory -Path $logDirectory -Force -ErrorAction Stop | Out-Null
+    $stdout = Join-Path $logDirectory "$Service.stdout.log"
+    $stderr = Join-Path $logDirectory "$Service.stderr.log"
+    $process = Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile', '-EncodedCommand', $encoded) `
+        -RedirectStandardOutput $stdout -RedirectStandardError $stderr -WindowStyle Hidden -PassThru -ErrorAction Stop
+    @{ ProcessId = $process.Id; StartTime = $process.StartTime.ToFileTimeUtc().ToString() } |
+        ConvertTo-Json -Compress | Set-Content -LiteralPath $pidFile -Encoding ASCII -ErrorAction Stop
+    Write-ColorOutput "Logs: $stdout and $stderr" "Gray"
 }
 
 function Test-Environment {
@@ -177,7 +185,7 @@ function Start-BackendServer {
         exit 1
     }
 
-    Stop-ProcessOnPort -Port 5000 -ServerName "Backend"
+    Assert-MvsPortAvailable -Port 5000
 
     $backendPathEscaped = $backendPath -replace "'", "''"
     $backendCmds = @(
@@ -190,12 +198,11 @@ function Start-BackendServer {
         "Set-Item -Path Env:DB_PORT -Value 5432",
         "Set-Item -Path Env:DB_NAME -Value 'mvs'",
         "Set-Item -Path Env:DB_USER -Value 'mvs_user'",
-        "Set-Item -Path Env:DB_PASSWORD -Value 'Korean@2026'",
         "npm run dev"
     )
     $command = $backendCmds -join "; "
 
-    Start-Process -FilePath "powershell.exe" -ArgumentList @("-NoExit", "-Command", $command)
+    Start-MvsProcess -Service "backend" -Command $command
     Write-ColorOutput "Backend server started on port 5000." "Green"
 }
 
@@ -208,7 +215,7 @@ function Start-FrontendServer {
         exit 1
     }
 
-    Stop-ProcessOnPort -Port 3000 -ServerName "Frontend"
+    Assert-MvsPortAvailable -Port 3000
 
     if (-not $FrontendOnly) {
         Write-ColorOutput "Waiting for backend to start (3s)..." "Yellow"
@@ -227,7 +234,7 @@ function Start-FrontendServer {
     )
     $command = $frontendCmds -join "; "
 
-    Start-Process -FilePath "powershell.exe" -ArgumentList @("-NoExit", "-Command", $command)
+    Start-MvsProcess -Service "frontend" -Command $command
     Write-ColorOutput "Frontend server started on port 3000." "Green"
 }
 
@@ -268,7 +275,6 @@ try {
     Write-ColorOutput "  PW: admin123" "White"
 
     Write-ColorOutput "`nHow to stop:" "Yellow"
-    Write-ColorOutput "  - Press Ctrl+C in each PowerShell window" "White"
     Write-ColorOutput "  - Or run .\server\stop-server.ps1" "White"
 
     Write-ColorOutput ("`n" + "=" * 60) "Gray"

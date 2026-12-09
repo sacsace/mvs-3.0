@@ -2,8 +2,9 @@ import { create } from 'zustand';
 import { persist, createJSONStorage } from 'zustand/middleware';
 import { Menu, UserPermission } from '../services/menuService';
 import { detectOsLanguage } from '../locales/i18n';
-import { useNotificationStore, bindNotificationPrefsUser } from './notificationStore';
+import { bindNotificationPrefsUser } from './notificationStore';
 import { useErrorStore } from './errorStore';
+import { useReferenceDataStore } from './referenceDataStore';
 
 export interface User {
   id: number;
@@ -59,7 +60,7 @@ export const useStore = create<AuthState>()(
         });
       },
       logout: () => {
-        useNotificationStore.getState().resetLocalPrefs();
+        useReferenceDataStore.getState().invalidate();
         bindNotificationPrefsUser(null);
         useErrorStore.getState().clearNotifications();
         useErrorStore.getState().clearErrors();

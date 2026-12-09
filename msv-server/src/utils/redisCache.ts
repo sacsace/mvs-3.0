@@ -101,3 +101,10 @@ export async function referenceCacheDel(pattern: string): Promise<void> {
 export function buildReferenceCacheKey(parts: Array<string | number | undefined | null>): string {
   return parts.filter((p) => p != null && p !== '').join(':');
 }
+
+export async function invalidateCompaniesCache(companyId?: number): Promise<void> {
+  await Promise.all([
+    referenceCacheDel('ref:companies:*'),
+    referenceCacheDel(companyId == null ? 'ref:company:*' : `ref:company:${companyId}:*`),
+  ]);
+}

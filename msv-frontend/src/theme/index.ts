@@ -1,3 +1,4 @@
+import { dialogComponents } from './dialogComponents';
 import { createTheme } from '@mui/material/styles';
 import './types';
 import { injectStitchesGlobalStyles } from '../styles/stitches';
@@ -351,22 +352,7 @@ const theme = createTheme({
         },
       },
     },
-    /** 다이얼로그 내부에서 폼 라벨이 잘리지 않도록 기본 글자 크기·overflow 보정 (body 전역 font-size 등과 분리) */
-    MuiDialog: {
-      styleOverrides: {
-        paper: {
-          fontSize: '1rem',
-          lineHeight: 1.5
-        }
-      }
-    },
-    MuiDialogContent: {
-      styleOverrides: {
-        root: {
-          overflow: 'visible'
-        }
-      }
-    },
+    ...dialogComponents,
     MuiTextField: {
       styleOverrides: {
         root: {

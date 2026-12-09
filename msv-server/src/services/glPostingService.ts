@@ -55,6 +55,7 @@ export const resolveAccount = async ({
   accountName,
   userId,
   allowUnclassifiedFallback = false,
+  transaction,
 }: {
   tenantId: number;
   companyId: number;
@@ -63,6 +64,7 @@ export const resolveAccount = async ({
   userId?: number;
   /** Only for legacy callers that explicitly opt in — prefer false */
   allowUnclassifiedFallback?: boolean;
+  transaction?: Transaction;
 }) => {
   await ensureDefaultChartOfAccounts({ tenantId, companyId, userId });
 
@@ -72,14 +74,16 @@ export const resolveAccount = async ({
     accountId,
     accountName,
     allowPartialName: false,
+    transaction,
   });
   if (resolved) {
-    const row = await (GlAccount as any).findByPk(resolved.id);
+    const row = await (GlAccount as any).findByPk(resolved.id, { transaction });
     if (row) return row;
   }
 
   if (allowUnclassifiedFallback) {
     const fallback = await (GlAccount as any).findOne({
+      transaction,
       where: { tenant_id: tenantId, company_id: companyId, code: '5299', is_active: true },
     });
     if (fallback) return fallback;
@@ -88,7 +92,7 @@ export const resolveAccount = async ({
   throw new Error(`계정과목을 찾을 수 없습니다: ${String(accountName || accountId || '').trim() || '(empty)'}`);
 };
 
-export const generateVoucherNo = async (tenantId: number, companyId: number) => {
+const generateVoucherNo = async (tenantId: number, companyId: number, transaction: Transaction) => {
   const year = new Date().getFullYear();
   const prefix = `JV-${year}-`;
   const last = await (GlVoucher as any).findOne({
@@ -98,6 +102,7 @@ export const generateVoucherNo = async (tenantId: number, companyId: number) => 
       voucher_no: { [Op.like]: `${prefix}%` },
     },
     order: [['id', 'DESC']],
+    transaction,
   });
   const lastSeq = last ? Number(String(last.voucher_no).split('-').pop() || 0) : 0;
   return `${prefix}${String(lastSeq + 1).padStart(5, '0')}`;
@@ -203,7 +208,13 @@ export const createGlVoucherWithLines = async ({
 
   const { totalDebit, totalCredit } = assertBalanced(normalized);
 
-  return sequelize.transaction(async (t) => {
+  return sequelize.transaction({ isolationLevel: Transaction.ISOLATION_LEVELS.READ_COMMITTED }, async (t) => {
+    // Serialize voucher creation for this company until commit, including source checks.
+    await sequelize.query('SELECT pg_advisory_xact_lock(hashtextextended(:scope, 0))', {
+      replacements: { scope: `gl-voucher:${tenantId}:${companyId}` },
+      transaction: t,
+    });
+
     if (sourceType && sourceId) {
       const dup = await (GlVoucher as any).findOne({
         where: {
@@ -221,7 +232,7 @@ export const createGlVoucherWithLines = async ({
       }
     }
 
-    const voucherNo = customVoucherNo || (await generateVoucherNo(tenantId, companyId));
+    const voucherNo = customVoucherNo || (await generateVoucherNo(tenantId, companyId, t));
     const voucher = await (GlVoucher as any).create(
       {
         tenant_id: tenantId,
@@ -250,6 +261,7 @@ export const createGlVoucherWithLines = async ({
         accountId: line.accountId,
         accountName: line.accountName,
         userId,
+        transaction: t,
       });
       await (GlVoucherLine as any).create(
         {

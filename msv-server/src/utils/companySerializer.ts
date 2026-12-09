@@ -4,6 +4,17 @@ import sequelize from '../config/database';
 import { User } from '../models';
 import { maskBankTransferSettingsForApi } from '../services/banking';
 
+export function maskHeresnowSettingsForApi(settings: Record<string, any>) {
+  const heresnow = settings?.integrations?.heresnow;
+  if (!heresnow) return settings;
+  const publicHeresnow = { ...heresnow };
+  delete publicHeresnow.apiKey;
+  if (publicHeresnow.secondaryAccount) {
+    publicHeresnow.secondaryAccount = { companyId: publicHeresnow.secondaryAccount.companyId };
+  }
+  return { ...settings, integrations: { ...settings.integrations, heresnow: publicHeresnow } };
+}
+
 /** 회사 이미지·기간 필드를 API 응답 형식으로 변환 */
 export function serializeCompanyBase(companyData: Record<string, any>): Record<string, any> {
   const out = { ...companyData };
@@ -28,7 +39,7 @@ export function serializeCompanyBase(companyData: Record<string, any>): Record<s
   out.mvs_start_date = toDateStr(out.login_period_start);
   out.mvs_end_date = toDateStr(out.login_period_end);
   if (out.settings) {
-    out.settings = maskBankTransferSettingsForApi(out.settings);
+    out.settings = maskHeresnowSettingsForApi(maskBankTransferSettingsForApi(out.settings));
   }
   return out;
 }

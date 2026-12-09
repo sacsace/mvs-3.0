@@ -34,7 +34,7 @@ import {
 } from '@mui/icons-material';
 import { useStore, useMenuStore } from '../../store';
 import { api, userUiPreferencesService, userService, companyCalendarScheduleService } from '../../services/api';
-import { resolveHeaderCompanyInfo } from '../../store/referenceDataStore';
+import { resolveHeaderCompanyInfo, useReferenceDataStore } from '../../store/referenceDataStore';
 import { useTranslation } from 'react-i18next';
 import { ensureI18nLanguage } from '../../locales/i18n';
 import { useErrorStore } from '../../store/errorStore';
@@ -75,6 +75,7 @@ const Header: React.FC<HeaderProps> = ({
   const { language, setLanguage } = useMenuStore();
   const { t } = useTranslation();
   const navigate = useNavigate();
+  const companiesRevision = useReferenceDataStore((state) => state.companiesRevision);
   const location = useLocation();
   const isDesktopNotifierRoute = location.pathname.startsWith('/communication/desktop-notifier');
   const isNoticesRoute =
@@ -130,7 +131,7 @@ const Header: React.FC<HeaderProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [user?.company_id, user?.id]);
+  }, [user?.company_id, user?.id, companiesRevision]);
 
   /** 기존 세션에도 프로필 사진이 반영되도록 avatar_url을 보강 */
   useEffect(() => {
@@ -178,7 +179,7 @@ const Header: React.FC<HeaderProps> = ({
       /* 서버 무효화 실패해도 클라이언트 로그아웃은 진행 */
     }
     logout();
-    window.location.href = '/login';
+    navigate('/login', { replace: true });
   };
 
   const handleOpenSettings = () => {
@@ -546,7 +547,8 @@ const Header: React.FC<HeaderProps> = ({
               />
             }
             sx={{
-              minWidth: 'auto',
+              minWidth: { xs: 40, sm: 'auto' },
+              minHeight: { xs: 40 },
               px: 0.85,
               py: 0.5,
               textTransform: 'none',
@@ -554,7 +556,7 @@ const Header: React.FC<HeaderProps> = ({
               fontWeight: isUpdatesActive || Boolean(updatesAnchorEl) ? 600 : 500,
               color: isUpdatesActive || Boolean(updatesAnchorEl) ? 'primary.main' : 'text.secondary',
               borderRadius: 0,
-              '& .MuiButton-endIcon': { ml: 0.15 },
+              '& .MuiButton-endIcon': { ml: 0.15, display: { xs: 'none', sm: 'inline-flex' } },
               '&:hover': {
                 bgcolor: 'transparent',
                 color: 'primary.main',
@@ -582,7 +584,9 @@ const Header: React.FC<HeaderProps> = ({
                 sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.5, whiteSpace: 'nowrap', pr: unreadCount > 0 ? 0.75 : 0 }}
               >
                 <InboxIcon sx={{ fontSize: '1.05rem' }} />
-                {language === 'en' ? 'Notifications' : '알람'}
+                <Box component="span" sx={{ display: { xs: 'none', sm: 'inline' } }}>
+                  {language === 'en' ? 'Notifications' : '알람'}
+                </Box>
               </Box>
             </Badge>
           </Button>
@@ -591,7 +595,12 @@ const Header: React.FC<HeaderProps> = ({
           <IconButton
             size="small"
             onClick={handleLanguageMenu}
+            aria-label={language === 'en' ? 'Change language' : '언어 변경'}
+            aria-haspopup="menu"
+            aria-expanded={Boolean(languageAnchorEl)}
             sx={{
+              width: { xs: 40, sm: 'auto' },
+              height: { xs: 40, sm: 'auto' },
               color: 'text.secondary',
               transition: 'background-color 0.15s ease, color 0.15s ease',
               '&:hover': {
@@ -615,6 +624,10 @@ const Header: React.FC<HeaderProps> = ({
             data-no-photo-preview
             sx={{
               display: 'flex',
+              flexShrink: 0,
+              minWidth: 40,
+              minHeight: 40,
+              justifyContent: 'center',
               alignItems: 'center',
               gap: 1,
               mr: 0.25,
@@ -637,9 +650,13 @@ const Header: React.FC<HeaderProps> = ({
             <Typography
               variant="body2"
               sx={{
+                display: { xs: 'none', sm: 'block' },
                 fontWeight: 500,
                 color: 'text.primary',
                 fontSize: '0.8125rem',
+                maxWidth: { sm: 112, lg: 168 },
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
                 whiteSpace: 'nowrap',
               }}
             >
@@ -707,8 +724,9 @@ const Header: React.FC<HeaderProps> = ({
             PaperProps={{
               sx: {
                 mt: 1,
-                minWidth: 340,
-                maxWidth: 420,
+                minWidth: { xs: 0, sm: 340 },
+                width: { xs: 'calc(100vw - 24px)', sm: 'auto' },
+                maxWidth: { xs: 'calc(100vw - 24px)', sm: 420 },
                 maxHeight: 480,
                 overflowY: 'auto',
                 p: 0.5,

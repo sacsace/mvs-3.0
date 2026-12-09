@@ -672,7 +672,7 @@ export const createEmploymentContract = async (req: RequestWithUser, res: Respon
     const employee = await requireValidEmployee(Number(employee_id), scope.company_id);
     if (!employee) return res.status(404).json({ success: false, message: '해당 회사의 직원을 찾을 수 없습니다.' });
 
-    let resolvedApproverId: number | null = toIntOrNull(approver_id);
+    const resolvedApproverId: number | null = toIntOrNull(approver_id);
     if (resolvedApproverId) {
       const approver = await requireValidEmployee(resolvedApproverId, scope.company_id);
       if (!approver) {
@@ -1022,7 +1022,7 @@ export const signEmploymentContract = async (req: RequestWithUser, res: Response
       });
     }
 
-    let signatureData: string | null = req.body?.signature_data ? String(req.body.signature_data) : null;
+    const signatureData: string | null = req.body?.signature_data ? String(req.body.signature_data) : null;
 
     const signature = await (EmploymentContractSignature as any).create({
       contract_id: contract.id,

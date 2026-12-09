@@ -20,6 +20,8 @@ interface ReferenceDataState {
   users: CacheBucket<any[]> | null;
   partners: CacheBucket<any[]> | null;
   companyById: Record<number, CacheBucket<any>>;
+  companiesRevision: number;
+  invalidateCompanies: (ids?: readonly number[]) => void;
   fetchCompanies: (force?: boolean, options?: FetchCompaniesOptions) => Promise<any[]>;
   fetchUsers: (params?: { company_id?: number; search?: string }, force?: boolean) => Promise<any[]>;
   fetchPartners: (force?: boolean) => Promise<any[]>;
@@ -33,14 +35,6 @@ const isFresh = <T,>(bucket: CacheBucket<T> | null | undefined) =>
 const usersCacheKey = (params?: { company_id?: number; search?: string }) =>
   JSON.stringify({ company_id: params?.company_id ?? null, search: params?.search ?? '' });
 
-const loadOnce = async <T,>(
-  bucket: CacheBucket<T> | null | undefined,
-  loader: () => Promise<T>
-): Promise<T> => {
-  if (bucket?.promise) return bucket.promise;
-  return loader();
-};
-
 const unwrapList = (res: any): any[] => {
   if (Array.isArray(res?.data)) return res.data;
   if (Array.isArray(res)) return res;
@@ -53,6 +47,12 @@ export const useReferenceDataStore = create<ReferenceDataState>((set, get) => ({
   users: null,
   partners: null,
   companyById: {},
+  companiesRevision: 0,
+  invalidateCompanies: (ids) => set((state) => {
+    const companyById = ids ? { ...state.companyById } : {};
+    ids?.forEach((id) => delete companyById[id]);
+    return { companyById, companies: null, companiesAll: null, companiesRevision: state.companiesRevision + 1 };
+  }),
 
   fetchCompanies: async (force = false, options) => {
     const includeExpired = Boolean(options?.includeExpired);
@@ -82,12 +82,16 @@ export const useReferenceDataStore = create<ReferenceDataState>((set, get) => ({
 
     try {
       const data = await promise;
-      set({ [bucketKey]: { data, fetchedAt: Date.now(), promise: null } } as Partial<ReferenceDataState>);
+      if (get()[bucketKey]?.promise === promise) {
+        set({ [bucketKey]: { data, fetchedAt: Date.now(), promise: null } } as Partial<ReferenceDataState>);
+      }
       return data;
     } catch (e) {
-      set({
-        [bucketKey]: existing?.data ? { ...existing, promise: null } : null,
-      } as Partial<ReferenceDataState>);
+      if (get()[bucketKey]?.promise === promise) {
+        set({
+          [bucketKey]: existing?.data ? { ...existing, promise: null } : null,
+        } as Partial<ReferenceDataState>);
+      }
       throw e;
     }
   },
@@ -98,22 +102,21 @@ export const useReferenceDataStore = create<ReferenceDataState>((set, get) => ({
     const sameKey = existing && (existing as any)._key === key;
 
     if (!force && sameKey && isFresh(existing)) return existing!.data;
+    if (sameKey && existing?.promise) return existing.promise;
 
-    const promise = loadOnce(sameKey ? existing : null, async () => {
-      const res = await userService.getUsers(params);
-      return unwrapList(res);
-    });
-
-    if (!existing?.promise || !sameKey) {
-      set({ users: { data: [], fetchedAt: 0, promise, _key: key } as any });
-    }
+    const promise = userService.getUsers(params).then(unwrapList);
+    set({ users: { data: [], fetchedAt: 0, promise, _key: key } as any });
 
     try {
       const data = await promise;
-      set({ users: { data, fetchedAt: Date.now(), promise: null, _key: key } as any });
+      if (get().users?.promise === promise) {
+        set({ users: { data, fetchedAt: Date.now(), promise: null, _key: key } as any });
+      }
       return data;
     } catch (e) {
-      set({ users: existing?.data && sameKey ? { ...existing, promise: null } : null });
+      if (get().users?.promise === promise) {
+        set({ users: existing?.data && sameKey ? { ...existing, promise: null } : null });
+      }
       throw e;
     }
   },
@@ -142,10 +145,12 @@ export const useReferenceDataStore = create<ReferenceDataState>((set, get) => ({
 
     try {
       const data = await promise;
-      set({ partners: { data, fetchedAt: Date.now(), promise: null } });
+      if (get().partners?.promise === promise) set({ partners: { data, fetchedAt: Date.now(), promise: null } });
       return data;
     } catch (e) {
-      set({ partners: existing?.data ? { ...existing, promise: null } : null });
+      if (get().partners?.promise === promise) {
+        set({ partners: existing?.data ? { ...existing, promise: null } : null });
+      }
       throw e;
     }
   },
@@ -154,23 +159,20 @@ export const useReferenceDataStore = create<ReferenceDataState>((set, get) => ({
     if (!Number.isFinite(id) || id <= 0) return null;
     const existing = get().companyById[id];
     if (!force && isFresh(existing)) return existing.data;
+    if (existing?.promise) return existing.promise;
 
-    const promise = loadOnce(existing, async () => {
-      const res = await companyService.getCompany(id);
-      return res?.data ?? res ?? null;
-    });
+    const promise = companyService.getCompany(id).then((res) => res?.success ? res.data ?? null : null);
 
-    if (!existing?.promise) {
-      set((s) => ({
-        companyById: {
-          ...s.companyById,
-          [id]: { data: null, fetchedAt: 0, promise },
-        },
-      }));
-    }
+    set((s) => ({
+      companyById: {
+        ...s.companyById,
+        [id]: { data: existing?.data ?? null, fetchedAt: 0, promise },
+      },
+    }));
 
     try {
       const data = await promise;
+      if (get().companyById[id]?.promise !== promise) return data;
       set((s) => ({
         companyById: {
           ...s.companyById,
@@ -179,6 +181,7 @@ export const useReferenceDataStore = create<ReferenceDataState>((set, get) => ({
       }));
       return data;
     } catch (e) {
+      if (get().companyById[id]?.promise !== promise) throw e;
       set((s) => {
         const prev = s.companyById[id];
         const next = { ...s.companyById };

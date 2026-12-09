@@ -10,6 +10,7 @@ import Login from '../../pages/Auth/Login';
 
 jest.mock('../../services/api', () => ({
   api: { post: jest.fn() },
+  setStoredLoginNoticeVersion: jest.fn(),
   API_BASE_URL: 'http://localhost:5000/api',
   getApiBaseUrl: jest.fn(() => 'http://localhost:5000/api')
 }));
@@ -17,12 +18,15 @@ jest.mock('../../services/api', () => ({
 jest.mock('../../store', () => ({
   useStore: () => ({
     login: jest.fn()
-  })
+  }),
+  useMenuStore: () => jest.fn()
 }));
 
 jest.mock('react-i18next', () => ({
+  ...jest.requireActual('react-i18next'),
   useTranslation: () => ({
-    t: (key: string) => key
+    t: (key: string) => key,
+    i18n: { language: 'en' }
   })
 }));
 
@@ -116,7 +120,7 @@ describe('Login', () => {
 
   test('Loading state display', async () => {
     const mockApi = require('../../services/api').api;
-    mockApi.post.mockImplementation(() => new Promise(resolve => setTimeout(resolve, 1000)));
+    mockApi.post.mockReturnValue(new Promise(() => {}));
 
     render(<MockedLogin />);
     

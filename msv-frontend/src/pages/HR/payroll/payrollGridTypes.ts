@@ -80,6 +80,9 @@ export type PayrollGridRow = {
   pt: string;
   /** API deductions — 명세서·저장에 사용 */
   deduct_this_month: number;
+  salary_advance_deduction?: number;
+  salary_advance_eligible?: boolean;
+  salary_advance_installments?: Array<{ voucher_no: string; amount: number; remaining: number }>;
   net_salary_payable: number;
   /**
    * 엑셀 매핑 열 순서·헤더명 그대로의 수당 행.

@@ -3,7 +3,7 @@ import fs from 'fs';
 import jwt from 'jsonwebtoken';
 import path from 'path';
 import { RequestWithUser } from '../types';
-import { Invoice, InvoiceItem, Customer, ExpenseReport, Budget, Asset, Company, Approval, User, RoomBooking, Department, Position } from '../models';
+import { Invoice, InvoiceItem, Customer, ExpenseReport, Budget, Asset, Company, CompanyGstNumber, Approval, User, RoomBooking, Department, Position } from '../models';
 import { Op, Sequelize, QueryTypes, Transaction } from 'sequelize';
 import sequelize from '../config/database';
 import nodemailer from 'nodemailer';
@@ -22,6 +22,7 @@ import {
   submitPayloadToIrp,
   type GstTransactionType
 } from '../services/gstEInvoiceService';
+import { verifyIrpResult } from '../services/gstIrpResultImport';
 import { pushNotification } from './notificationController';
 import { buildRegularInvoicePdfBuffer } from '../utils/regularInvoiceMailPdf';
 import {
@@ -36,6 +37,7 @@ import {
 import { finalizeExpenseReceiptFilename } from '../utils/documentDownloadFilename';
 import { getUploadRoot } from '../utils/uploadPath';
 import { resolveRequestCompanyId } from '../utils/resolveRequestCompanyId';
+import { readPettyCashSpendingReport } from '../services/pettyCashSpendingReport';
 
 const ensureInvoiceColumns = async () => {
   try {
@@ -798,8 +800,35 @@ export const updateInvoice = async (req: RequestWithUser, res: Response) => {
 export const deleteInvoice = async (req: RequestWithUser, res: Response) => {
   try {
     const { id } = req.params;
-    const { tenant_id, company_id, id: user_id, username } = req.user;
+    const { tenant_id, company_id, id: user_id, username, role } = req.user;
     const { approver_user_id: approverRaw, memo } = req.body || {};
+    if (!Number.isSafeInteger(Number(id)) || Number(id) <= 0) {
+      return res.status(400).json({ success: false, message: '잘못된 인보이스 ID입니다.' });
+    }
+
+    await ensureInvoiceColumns();
+    const regularInvoice = {
+      id: Number(id),
+      is_active: true,
+      [Op.or]: [{ invoice_category: 'regular' }, { invoice_category: null }]
+    };
+    if (role === 'root') {
+      const removed = await sequelize.transaction(async (transaction) => {
+        const invoice = await Invoice.findOne({ where: regularInvoice, lock: transaction.LOCK.UPDATE, transaction });
+        if (!invoice) return false;
+        const reason = typeof memo === 'string' ? memo.trim() : '';
+        const auditLine = `[ROOT_DELETE] ${new Date().toISOString()} by user-${user_id}${reason ? `: ${reason}` : ''}`;
+        await invoice.update({
+          is_active: false,
+          notes: [invoice.notes, auditLine].filter(Boolean).join('\n')
+        }, { transaction });
+        return true;
+      });
+      if (!removed) {
+        return res.status(404).json({ success: false, message: '인보이스를 찾을 수 없습니다.' });
+      }
+      return res.json({ success: true, message: '인보이스가 삭제되었습니다.' });
+    }
     const approver_user_id =
       approverRaw != null && approverRaw !== '' ? Number(approverRaw) : NaN;
 
@@ -815,15 +844,15 @@ export const deleteInvoice = async (req: RequestWithUser, res: Response) => {
       });
     }
 
-    await ensureInvoiceColumns();
-    await ensureInvoiceItemColumns();
-
     const invoice = await (Invoice as any).findOne({
-      where: { id: Number(id), tenant_id, company_id }
+      where: { ...regularInvoice, tenant_id, company_id }
     });
 
     if (!invoice) {
       return res.status(404).json({ success: false, message: '인보이스를 찾을 수 없습니다.' });
+    }
+    if (invoice.payment_status === 'paid') {
+      return res.status(409).json({ success: false, message: '정산 완료된 인보이스는 삭제 요청할 수 없습니다.' });
     }
 
     const approvalDocumentId = `INV-DELETE-${tenant_id}-${company_id}-${id}`;
@@ -1016,7 +1045,7 @@ export const getProformaInvoices = async (req: RequestWithUser, res: Response) =
         {
           model: InvoiceItem,
           as: 'items',
-          attributes: ['id', 'item_name', 'description', 'quantity', 'unit_price', 'total_price', 'tax_rate', 'tax_amount']
+          attributes: ['id', 'item_name', 'description', 'quantity', 'unit_price', 'total_price', 'tax_rate', 'tax_amount', 'is_active']
         }
       ],
       order: [['invoice_date', 'DESC']]
@@ -1163,7 +1192,7 @@ export const createEInvoiceFromProforma = async (req: RequestWithUser, res: Resp
       return res.status(400).json({ success: false, message: '승인자를 지정해야 합니다.' });
     }
 
-    const whereClause: any = { id, invoice_category: 'proforma' };
+    const whereClause: any = { id, invoice_category: 'proforma', is_active: true };
     
     // root나 audit 권한이면 모든 프로포마 인보이스 조회 가능
     if (userRole !== 'root' && userRole !== 'audit') {
@@ -1183,7 +1212,9 @@ export const createEInvoiceFromProforma = async (req: RequestWithUser, res: Resp
         {
           model: InvoiceItem,
           as: 'items',
-          attributes: ['id', 'item_name', 'description', 'quantity', 'unit_price', 'total_price', 'tax_rate', 'tax_amount']
+          where: { is_active: true },
+          required: false,
+          attributes: ['id', 'item_name', 'description', 'quantity', 'unit_price', 'total_price', 'tax_rate', 'tax_amount', 'hsn_sac', 'cgst_rate', 'sgst_rate', 'igst_rate', 'cess_rate']
         }
       ]
     });
@@ -1219,55 +1250,66 @@ export const createEInvoiceFromProforma = async (req: RequestWithUser, res: Resp
 
     const txnType = (req.body?.transactionType || req.body?.transaction_type || 'B2B') as string;
 
-    const eInvoice = await (Invoice as any).create({
-      tenant_id: proformaInvoice.tenant_id,
-      company_id: proformaInvoice.company_id,
-      customer_id: proformaInvoice.customer_id,
-      invoice_number: await generateInvoiceNumber(proformaInvoice.company_id),
-      invoice_category: 'e_invoice',
-      invoice_date: invoiceDate,
-      due_date: dueDateValue,
-      subtotal: proformaInvoice.subtotal,
-      tax_amount: proformaInvoice.tax_amount,
-      total_amount: proformaInvoice.total_amount,
-      status: 'draft',
-      payment_status: 'pending',
-      notes: notesValue || proformaInvoice.notes || `프로포마 인보이스 ${proformaInvoice.invoice_number}에서 생성됨`,
-      created_by: user_id,
-      is_active: true,
-      transaction_type: txnType,
-      irp_status: 'draft',
-      approver_user_id: Number(approver_user_id),
-      approval_status: 'pending_approval',
-      approved_at: null
+    const eInvoice = await sequelize.transaction(async (transaction) => {
+      const [converted] = await Invoice.update({ status: 'converted' }, {
+        where: {
+          ...whereClause,
+          status: proformaInvoice.status,
+          approval_status: proformaInvoice.approval_status ?? null
+        },
+        transaction
+      });
+      if (!converted) return null;
+      const created = await (Invoice as any).create({
+        tenant_id: proformaInvoice.tenant_id,
+        company_id: proformaInvoice.company_id,
+        customer_id: proformaInvoice.customer_id,
+        invoice_number: await generateInvoiceNumber(proformaInvoice.company_id),
+        invoice_category: 'e_invoice',
+        invoice_date: invoiceDate,
+        due_date: dueDateValue,
+        subtotal: proformaInvoice.subtotal,
+        tax_amount: proformaInvoice.tax_amount,
+        total_amount: proformaInvoice.total_amount,
+        status: 'draft',
+        payment_status: 'pending',
+        notes: notesValue ?? (proformaInvoice.notes || `프로포마 인보이스 ${proformaInvoice.invoice_number}에서 생성됨`),
+        created_by: user_id,
+        is_active: true,
+        transaction_type: txnType,
+        irp_status: 'draft',
+        approver_user_id: Number(approver_user_id),
+        approval_status: 'pending_approval',
+        approved_at: null
+      }, { transaction });
+
+      // 인보이스 아이템들 복사
+      if (proformaInvoice.items && proformaInvoice.items.length > 0) {
+        const invoiceItems = proformaInvoice.items.map((item: any) => ({
+          invoice_id: created.id,
+          item_name: item.item_name,
+          description: item.description,
+          quantity: item.quantity,
+          unit_price: item.unit_price,
+          total_price: item.total_price,
+          tax_rate: item.tax_rate,
+          tax_amount: item.tax_amount,
+          hsn_sac: item.hsn_sac ?? null,
+          cgst_rate: item.cgst_rate ?? 0,
+          sgst_rate: item.sgst_rate ?? 0,
+          igst_rate: item.igst_rate ?? 0,
+          cess_rate: item.cess_rate ?? 0,
+          is_active: true
+        }));
+
+        await (InvoiceItem as any).bulkCreate(invoiceItems, { transaction });
+      }
+      return created;
     });
-
-    // 인보이스 아이템들 복사
-    if (proformaInvoice.items && proformaInvoice.items.length > 0) {
-      const invoiceItems = proformaInvoice.items.map((item: any) => ({
-        invoice_id: eInvoice.id,
-        item_name: item.item_name,
-        description: item.description,
-        quantity: item.quantity,
-        unit_price: item.unit_price,
-        total_price: item.total_price,
-        tax_rate: item.tax_rate,
-        tax_amount: item.tax_amount,
-        hsn_sac: item.hsn_sac ?? null,
-        cgst_rate: item.cgst_rate ?? 0,
-        sgst_rate: item.sgst_rate ?? 0,
-        igst_rate: item.igst_rate ?? 0,
-        cess_rate: item.cess_rate ?? 0,
-        is_active: true
-      }));
-
-      await (InvoiceItem as any).bulkCreate(invoiceItems);
+    if (!eInvoice) {
+      return res.status(409).json({ success: false, message: 'The proforma invoice changed or has already been converted.' });
     }
 
-    // 프로포마 인보이스 상태를 'converted'로 업데이트
-    await proformaInvoice.update({ status: 'converted' });
-
-    // 생성된 E-Invoice 반환
     const createdEInvoice = await (Invoice as any).findOne({
       where: { id: eInvoice.id },
       include: [
@@ -1378,6 +1420,94 @@ export const getEInvoices = async (req: RequestWithUser, res: Response) => {
 };
 
 // E-Invoice 생성
+const indiaInvoiceDate = () => new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'Asia/Kolkata', dateStyle: 'short',
+}).format(new Date());
+
+const isCalendarDate = (value: unknown): value is string => {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const parsed = new Date(value);
+  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+};
+
+async function getRegisteredInvoiceGstins(company: Pick<Company, 'id' | 'business_number'>) {
+  const registrations = await CompanyGstNumber.findAll({
+    where: { company_id: company.id, status: 'active' },
+    attributes: ['gst_number'],
+    order: [['id', 'ASC']],
+  });
+  return [...new Set([...registrations.map(row => row.gst_number), company.business_number]
+    .map(value => String(value ?? '').trim().toUpperCase()).filter(isPlausibleGstin))];
+}
+
+async function nextEInvoiceNumber(companyName: string, date: string, transaction?: Transaction) {
+  const calendarDate = new Date(`${date}T12:00:00Z`);
+  const fiscalStart = calendarDate.getUTCFullYear() - (calendarDate.getUTCMonth() < 3 ? 1 : 0);
+  const fiscalCode = String(fiscalStart).slice(-2) + String(fiscalStart + 1).slice(-2);
+  const prefix = `${buildCompanyAbbreviation(companyName)}/${fiscalCode}/E`;
+  if (transaction) {
+    await sequelize.query('SELECT pg_advisory_xact_lock(hashtext(:prefix))', {
+      replacements: { prefix }, transaction,
+    });
+  }
+  const latest = await Invoice.findOne({
+    where: { invoice_number: { [Op.regexp]: `^${prefix}[0-9]{6}$` } },
+    attributes: ['invoice_number'],
+    order: [['invoice_number', 'DESC']],
+    transaction,
+  });
+  const next = Number(latest?.invoice_number.slice(-6) ?? 0) + 1;
+  if (next > 999999) throw new Error('전자세금계산서 번호를 더 이상 생성할 수 없습니다.');
+  return prefix + String(next).padStart(6, '0');
+}
+
+export const getEInvoiceDraftNumber = async (req: RequestWithUser, res: Response) => {
+  const date = req.query.invoice_date;
+  if (!isCalendarDate(date) || date > indiaInvoiceDate()) {
+    return res.status(400).json({ success: false, message: '유효한 송장일을 선택해 주세요.' });
+  }
+  try {
+    const company = await Company.findOne({
+      where: { id: req.user.company_id, tenant_id: req.user.tenant_id }, attributes: ['name'],
+    });
+    if (!company) return res.status(404).json({ success: false, message: '발행 회사를 찾을 수 없습니다.' });
+    return res.json({ success: true, data: { invoice_number: await nextEInvoiceNumber(company.name, date) } });
+  } catch {
+    return res.status(500).json({ success: false, message: '송장 번호를 생성하지 못했습니다.' });
+  }
+};
+
+export const getEInvoiceDraftOptions = async (req: RequestWithUser, res: Response) => {
+  const { tenant_id, company_id } = req.user;
+  if (!tenant_id || !company_id) {
+    return res.status(400).json({ success: false, message: '발행 회사 소속을 확인해 주세요.' });
+  }
+  try {
+    const [company, customers, approvers, clientScope] = await Promise.all([
+      Company.findOne({ where: { id: company_id, tenant_id }, attributes: ['id', 'name', 'address', 'business_number', 'settings'] }),
+      Customer.findAll({
+        where: { tenant_id, company_id, status: 'active' },
+        attributes: ['id', 'name', 'address', 'business_number'],
+        order: [['name', 'ASC']],
+      }),
+      User.findAll({ where: { tenant_id, company_id, status: 'active' }, attributes: ['id', 'username'], order: [['username', 'ASC']] }),
+      resolveAssignedClientScope(req.user),
+    ]);
+    if (!company) return res.status(404).json({ success: false, message: '발행 회사를 찾을 수 없습니다.' });
+    return res.json({ success: true, data: {
+      company: {
+        id: company.id, name: company.name, address: company.address,
+        city: company.settings?.gst_location, pin: company.settings?.gst_pin,
+        gstins: await getRegisteredInvoiceGstins(company),
+      },
+      approvers,
+      customers: customers.filter(customer => invoiceMatchesAssignedScope({ customer }, clientScope)),
+    } });
+  } catch {
+    return res.status(500).json({ success: false, message: '전자세금계산서 작성 정보를 불러오지 못했습니다.' });
+  }
+};
+
 export const createEInvoice = async (req: RequestWithUser, res: Response) => {
   try {
     await ensureInvoiceColumns();
@@ -1391,21 +1521,106 @@ export const createEInvoice = async (req: RequestWithUser, res: Response) => {
       invoice_number,
       invoice_date,
       due_date,
-      subtotal,
-      tax_amount,
-      total_amount,
       notes,
-      status,
       approver_user_id
     } = body;
-    const invoiceNumber = isStandardInvoiceNumber(invoice_number)
-      ? invoice_number
-      : await generateInvoiceNumber(company_id);
+    const gstDetails = body.gst_details;
+    const autoNumber = gstDetails?.auto_number === true;
+    if (gstDetails && !autoNumber && (typeof invoice_number !== 'string' || !/^[A-Z1-9][A-Z0-9/-]{0,15}$/.test(invoice_number))) {
+      return res.status(400).json({ success: false, message: '송장 번호는 영문 대문자, 숫자, /, -로 최대 16자까지 입력해 주세요.' });
+    }
+    const invoiceNumber = autoNumber ? '' : (
+      gstDetails || isStandardInvoiceNumber(invoice_number) ? invoice_number : await generateInvoiceNumber(company_id)
+    );
     const invDate = invoice_date || new Date().toISOString().split('T')[0];
     const due = due_date || invDate;
 
     if (!customer_id) {
       return res.status(400).json({ success: false, message: '고객을 선택해주세요.' });
+    }
+
+    const customer = await Customer.findOne({
+      where: { id: customer_id, tenant_id, company_id, ...(gstDetails ? { status: 'active' } : {}) },
+    });
+    if (!customer) {
+      return res.status(400).json({ success: false, message: '같은 회사에 등록된 고객을 선택해 주세요.' });
+    }
+    if (gstDetails && !invoiceMatchesAssignedScope({ customer }, await resolveAssignedClientScope(req.user))) {
+      return res.status(403).json({ success: false, message: '이 고객의 전자세금계산서를 작성할 권한이 없습니다.' });
+    }
+
+    const roundMoney = (amount: number) => Math.round((amount + Number.EPSILON) * 100) / 100;
+    if (!Array.isArray(items) || items.length === 0 || items.some((item: any) =>
+      !item || typeof item.item_name !== 'string' || !item.item_name.trim() ||
+      !/^[0-9]{4,8}$/.test(String(item.hsn_sac ?? '')) ||
+      !Number.isFinite(item.quantity) || item.quantity <= 0 ||
+      !Number.isFinite(item.unit_price) || item.unit_price <= 0 ||
+      (gstDetails
+        ? item.item_name.trim().length > 100 || item.unit_price !== roundMoney(item.unit_price) ||
+          item.quantity !== roundMoney(item.quantity) ||
+          !Number.isFinite(item.tax_rate) || item.tax_rate < 0 || item.tax_rate > 100 ||
+          item.tax_rate !== roundMoney(item.tax_rate) || !/^[A-Z]{3}$/.test(item.unit ?? '')
+        : !Number.isFinite(item.tax_amount) || item.tax_amount < 0)
+    )) {
+      return res.status(400).json({ success: false, message: '품목명, HSN/SAC 코드, 수량, 단가 및 세액을 확인해 주세요.' });
+    }
+    const invoiceItems = items.map((item: any) => {
+      const taxable = roundMoney(item.quantity * item.unit_price);
+      const tax = gstDetails ? roundMoney(taxable * item.tax_rate / 100) : roundMoney(item.tax_amount);
+      return {
+        item_name: item.item_name.trim(),
+        description: item.description ?? null,
+        hsn_sac: item.hsn_sac,
+        quantity: item.quantity,
+        unit_price: item.unit_price,
+        total_price: taxable,
+        tax_amount: tax,
+        tax_rate: gstDetails ? item.tax_rate : taxable > 0 ? roundMoney(tax / taxable * 100) : 0,
+        is_active: true
+      };
+    });
+    const subtotal = roundMoney(invoiceItems.reduce((sum, item) => sum + item.total_price, 0));
+    const taxAmount = roundMoney(invoiceItems.reduce((sum, item) => sum + item.tax_amount, 0));
+    let draftPayload: ReturnType<typeof buildNicEInvoicePayload> | undefined;
+    let issuerName = '';
+    if (gstDetails) {
+      const company = await Company.findOne({ where: { id: company_id, tenant_id } });
+      if (!company) return res.status(404).json({ success: false, message: '발행 회사를 찾을 수 없습니다.' });
+      const seller = buildSellerPartyFromCompany(company);
+      const buyer = buildBuyerPartyFromCustomer(customer);
+      issuerName = company.name;
+      if (autoNumber || gstDetails.seller_gstin) {
+        const gstins = await getRegisteredInvoiceGstins(company);
+        const selected = String(gstDetails.seller_gstin ?? '').trim().toUpperCase();
+        if (!gstins.includes(selected)) {
+          return res.status(400).json({ success: false, message: '회사에 등록된 공급자 GSTIN을 선택해 주세요.' });
+        }
+        seller.gstin = selected;
+        seller.stateCode = gstinStateCode(selected);
+      }
+      const placeOfSupply = String(gstDetails.place_of_supply ?? '');
+      if (transaction_type !== 'B2B' || !isPlausibleGstin(seller.gstin) || !isPlausibleGstin(buyer.gstin) ||
+          seller.gstin === buyer.gstin || !/^(0[1-9]|[12]\d|3[0-8]|97)$/.test(placeOfSupply) ||
+          !isCalendarDate(invoice_date) || !isCalendarDate(due_date) || invDate > indiaInvoiceDate() || due < invDate) {
+        return res.status(400).json({ success: false, message: '국내 B2B 거래 유형, GSTIN, 공급지 주 코드 및 송장·만기일을 확인해 주세요.' });
+      }
+      for (const [party, input] of [[seller, gstDetails.seller], [buyer, gstDetails.buyer]] as const) {
+        const address = String(input?.address ?? '').trim();
+        const city = String(input?.city ?? '').trim();
+        const pin = String(input?.pin ?? '');
+        if (address.length < 3 || address.length > 100 || city.length < 3 || city.length > 50 || !/^[1-9]\d{5}$/.test(pin)) {
+          return res.status(400).json({ success: false, message: '공급자·공급받는 자의 주소, 도시 및 6자리 PIN을 확인해 주세요.' });
+        }
+        Object.assign(party, { address1: address, location: city, pinCode: Number(pin) });
+      }
+      const intraState = seller.stateCode === placeOfSupply;
+      const lines = linesFromInvoiceRows({ items: invoiceItems, intraState })
+        .map((item, index) => ({ ...item, unit: items[index].unit }));
+      draftPayload = buildNicEInvoicePayload({
+        seller, buyer, invoiceNumber, invoiceDateIso: invDate, transactionType: 'B2B',
+        placeOfSupply, items: lines,
+        totals: { subtotal, taxAmount, totalAmount: roundMoney(subtotal + taxAmount) },
+      });
     }
 
     if (!approver_user_id) {
@@ -1416,48 +1631,34 @@ export const createEInvoice = async (req: RequestWithUser, res: Response) => {
       return res.status(400).json({ success: false, message: '승인자를 찾을 수 없거나 같은 회사 소속이 아닙니다.' });
     }
 
-    const invoice = await (Invoice as any).create({
-      customer_id,
-      subtotal: subtotal ?? 0,
-      tax_amount: tax_amount ?? 0,
-      total_amount: total_amount ?? 0,
-      notes: notes ?? null,
-      invoice_number: invoiceNumber,
-      invoice_category: 'e_invoice',
-      invoice_date: invDate,
-      due_date: due,
-      tenant_id,
-      company_id,
-      created_by: user_id,
-      status: status || 'draft',
-      is_active: true,
-      transaction_type: transaction_type || 'B2B',
-      irp_status: 'draft',
-      approver_user_id: Number(approver_user_id),
-      approval_status: 'pending_approval',
-      approved_at: null
+    const invoice = await sequelize.transaction(async (transaction) => {
+      const assignedNumber = autoNumber ? await nextEInvoiceNumber(issuerName, invDate, transaction) : invoiceNumber;
+      if (draftPayload) draftPayload.DocDtls.No = assignedNumber;
+      const created = await (Invoice as any).create({
+        customer_id,
+        subtotal,
+        tax_amount: taxAmount,
+        total_amount: roundMoney(subtotal + taxAmount),
+        notes: notes ?? null,
+        invoice_number: assignedNumber,
+        invoice_category: 'e_invoice',
+        invoice_date: invDate,
+        due_date: due,
+        tenant_id,
+        company_id,
+        created_by: user_id,
+        status: 'draft',
+        is_active: true,
+        transaction_type: transaction_type || 'B2B',
+        irp_status: 'draft',
+        ...(draftPayload ? { gst_einvoice_payload: draftPayload } : {}),
+        approver_user_id: Number(approver_user_id),
+        approval_status: 'pending_approval',
+        approved_at: null
+      }, { transaction });
+      await InvoiceItem.bulkCreate(invoiceItems.map((item) => ({ ...item, invoice_id: created.id })), { transaction });
+      return created;
     });
-
-    if (items && items.length > 0) {
-      const invoiceItems = items.map((item: any) => ({
-        invoice_id: invoice.id,
-        item_name: item.item_name || item.name || 'Item',
-        description: item.description ?? null,
-        quantity: item.quantity ?? 1,
-        unit_price: item.unit_price ?? 0,
-        total_price: item.total_price ?? 0,
-        tax_rate: item.tax_rate ?? 0,
-        tax_amount: item.tax_amount ?? 0,
-        hsn_sac: item.hsn_sac ?? item.hsnCode ?? null,
-        cgst_rate: item.cgst_rate ?? 0,
-        sgst_rate: item.sgst_rate ?? 0,
-        igst_rate: item.igst_rate ?? 0,
-        cess_rate: item.cess_rate ?? 0,
-        is_active: true
-      }));
-
-      await (InvoiceItem as any).bulkCreate(invoiceItems);
-    }
 
     const createdInvoice = await (Invoice as any).findOne({
       where: { id: invoice.id },
@@ -1475,7 +1676,10 @@ export const createEInvoice = async (req: RequestWithUser, res: Response) => {
     });
 
     res.status(201).json({ success: true, data: createdInvoice });
-  } catch (error) {
+  } catch (error: any) {
+    if (error?.name === 'SequelizeUniqueConstraintError') {
+      return res.status(409).json({ success: false, message: '이미 사용 중인 송장 번호입니다.' });
+    }
     console.error('E-Invoice 생성 오류:', error);
     res.status(500).json({ success: false, message: '서버 오류가 발생했습니다.' });
   }
@@ -1489,7 +1693,7 @@ export const updateEInvoiceStatus = async (req: RequestWithUser, res: Response) 
     const { tenant_id, company_id } = req.user;
     const userRole = req.user?.role;
 
-    const whereClause: any = { id };
+    const whereClause: any = { id, invoice_category: 'e_invoice', is_active: true };
     
     // root나 audit 권한이면 모든 E-Invoice 수정 가능
     if (userRole !== 'root' && userRole !== 'audit') {
@@ -1505,7 +1709,24 @@ export const updateEInvoiceStatus = async (req: RequestWithUser, res: Response) 
       return res.status(404).json({ success: false, message: 'E-Invoice를 찾을 수 없습니다.' });
     }
 
-    await invoice.update({ status });
+    if (status !== 'uploaded' && status !== 'cancelled') {
+      return res.status(400).json({ success: false, message: '허용되지 않는 상태입니다.' });
+    }
+    const [updated] = await Invoice.update({ status }, {
+      where: {
+        ...whereClause,
+        status: status === 'uploaded' ? 'generated' : { [Op.in]: ['draft', 'generated', 'uploaded'] },
+        irp_status: status === 'cancelled' ? { [Op.ne]: 'submitted' } : 'irn_generated',
+        ...(status === 'cancelled' ? { gst_irn: null } : {})
+      }
+    });
+    if (!updated) {
+      return res.status(409).json({
+        success: false,
+        message: '발급된 문서의 취소는 IRP에서 처리해야 하며, 발급 처리 중에는 상태를 변경할 수 없습니다.'
+      });
+    }
+    await invoice.reload();
 
     res.json({ success: true, data: invoice });
   } catch (error) {
@@ -1514,9 +1735,92 @@ export const updateEInvoiceStatus = async (req: RequestWithUser, res: Response) 
   }
 };
 
-/** NIC IRP에 e-invoice JSON 제출 — GST_IRP_MODE=live 시 GSP HTTP, 아니면 NIC 형식 mock IRN */
+const findInvoiceForIrpPortal = async (req: RequestWithUser) => {
+  const where = {
+    id: req.params.id, is_active: true, invoice_category: 'e_invoice',
+    ...(req.user.role !== 'root' && req.user.role !== 'audit'
+      ? { tenant_id: req.user.tenant_id, company_id: req.user.company_id } : {}),
+  };
+  const invoice = await Invoice.findOne({ where, include: [{ model: Customer, as: 'customer', required: false }] });
+  if (!invoice || !invoiceMatchesAssignedScope(invoice, await resolveAssignedClientScope(req.user))) return null;
+  return { invoice, where };
+};
+
+export const downloadEInvoiceIrpDraft = async (req: RequestWithUser, res: Response) => {
+  try {
+    await ensureInvoiceColumns();
+    const found = await findInvoiceForIrpPortal(req);
+    if (!found) return res.status(404).json({ success: false, message: '전자세금계산서를 찾을 수 없습니다.' });
+    const { invoice } = found;
+    if (invoice.approval_status !== 'approved' || invoice.status === 'cancelled' || invoice.gst_irn ||
+        invoice.irp_status === 'submitted') {
+      return res.status(409).json({ success: false, message: '내부 승인된 미발급 송장만 IRP에 제출할 수 있습니다.' });
+    }
+    const payload = invoice.gst_einvoice_payload;
+    if (!payload?.DocDtls || !payload?.BuyerDtls || !Array.isArray(payload.ItemList)) {
+      return res.status(409).json({ success: false, message: '이 송장에 저장된 IRP 작성 데이터가 없습니다.' });
+    }
+    return res.json({ success: true, data: [payload] });
+  } catch {
+    return res.status(500).json({ success: false, message: 'IRP 제출 파일을 만들지 못했습니다.' });
+  }
+};
+
+export const importEInvoiceIrpResult = async (req: RequestWithUser, res: Response) => {
+  try {
+    await ensureInvoiceColumns();
+    const found = await findInvoiceForIrpPortal(req);
+    if (!found) return res.status(404).json({ success: false, message: '전자세금계산서를 찾을 수 없습니다.' });
+    const { invoice, where } = found;
+    if (invoice.approval_status !== 'approved' || invoice.status === 'cancelled' || invoice.irp_status === 'submitted') {
+      return res.status(409).json({ success: false, message: '내부 승인된 송장만 가져올 수 있습니다. API 발급 중이면 완료 후 다시 확인해 주세요.' });
+    }
+    const payload = invoice.gst_einvoice_payload;
+    if (!payload?.DocDtls || !payload?.BuyerDtls || !payload?.SellerDtls || !payload?.ValDtls) {
+      return res.status(409).json({ success: false, message: '가져오기에 필요한 IRP 작성 데이터가 없습니다.' });
+    }
+    let publicKey: string;
+    try {
+      if (!env.GST_IRP_VERIFY_PUBLIC_KEY_FILE) throw new Error();
+      publicKey = await fs.promises.readFile(env.GST_IRP_VERIFY_PUBLIC_KEY_FILE, 'utf8');
+      if (!publicKey.trim()) throw new Error();
+    } catch {
+      return res.status(503).json({ success: false, message: '서버에 IRP 운영 서명 검증용 공개키를 설정해 주세요.' });
+    }
+    let result: ReturnType<typeof verifyIrpResult>;
+    try {
+      result = verifyIrpResult(req.body?.result, payload as unknown as Parameters<typeof verifyIrpResult>[1], publicKey);
+    } catch (error) {
+      return res.status(422).json({ success: false, message: (error as Error).message });
+    }
+    if (invoice.gst_irn && invoice.gst_irn.toLowerCase() !== result.Irn) {
+      return res.status(409).json({ success: false, message: '이 송장에는 이미 다른 IRN이 저장되어 있습니다.' });
+    }
+    if (!invoice.gst_irn) {
+      const [updated] = await Invoice.update({
+        gst_irn: result.Irn, gst_ack_no: result.AckNo, gst_ack_date: result.AckDt,
+        signed_qr_code: result.SignedQRCode, irp_status: 'irn_generated', status: 'generated', irp_last_error: null,
+      }, {
+        where: { ...where, approval_status: 'approved', gst_irn: null, status: { [Op.ne]: 'cancelled' }, irp_status: { [Op.in]: ['draft', 'failed'] } },
+      });
+      if (!updated) return res.status(409).json({ success: false, message: '송장 상태가 변경되었습니다. 발급 상태를 확인해 주세요.' });
+    }
+    return res.json({ success: true, data: {
+      gst_irn: result.Irn, gst_ack_no: invoice.gst_ack_no || result.AckNo,
+      gst_ack_date: invoice.gst_ack_date || result.AckDt,
+      signed_qr_code: invoice.signed_qr_code || result.SignedQRCode, irp_status: 'irn_generated', status: 'generated',
+    } });
+  } catch {
+    return res.status(500).json({ success: false, message: 'IRP 발급 결과를 저장하지 못했습니다.' });
+  }
+};
+
+/** NIC IRP에 e-invoice JSON 제출 — GST_IRP_MODE=live 시 GSP HTTP */
 export const generateEInvoiceIrn = async (req: RequestWithUser, res: Response) => {
   try {
+    if (env.GST_IRP_MODE.trim().toLowerCase() !== 'live' || !env.GST_GSP_BASE_URL.trim()) {
+      return res.status(503).json({ success: false, message: '발급 API가 설정되지 않았습니다. IRP 포털에서 발급한 뒤 결과 JSON을 가져오거나 서버의 GSP 연결을 설정해 주세요.' });
+    }
     await ensureInvoiceColumns();
     await ensureInvoiceItemColumns();
     const { id } = req.params;
@@ -1549,7 +1853,7 @@ export const generateEInvoiceIrn = async (req: RequestWithUser, res: Response) =
       return res.status(404).json({ success: false, message: 'E-Invoice를 찾을 수 없습니다.' });
     }
 
-    if (!isInvoiceApprovalAllowedForActions(invoice)) {
+    if (invoice.approval_status !== 'approved') {
       return res.status(403).json({
         success: false,
         message: '내부 승인이 완료된 전자세금계산서만 IRN을 발급할 수 있습니다.'
@@ -1567,13 +1871,14 @@ export const generateEInvoiceIrn = async (req: RequestWithUser, res: Response) =
 
     const seller = buildSellerPartyFromCompany(company);
     const buyer = buildBuyerPartyFromCustomer(invoice.customer);
-    if (!isPlausibleGstin(seller.gstin)) {
+    const savedPayload = invoice.gst_einvoice_payload;
+    if (!isPlausibleGstin(String(savedPayload?.SellerDtls?.Gstin ?? seller.gstin))) {
       return res.status(400).json({
         success: false,
         message: '공급자 GSTIN(회사 business_number)이 유효한 15자 형식이 아닙니다.'
       });
     }
-    if (!isPlausibleGstin(buyer.gstin)) {
+    if (!isPlausibleGstin(String(savedPayload?.BuyerDtls?.Gstin ?? buyer.gstin))) {
       return res.status(400).json({
         success: false,
         message: '수취인 GSTIN(고객 business_number)이 유효한 15자 형식이 아닙니다.'
@@ -1585,29 +1890,14 @@ export const generateEInvoiceIrn = async (req: RequestWithUser, res: Response) =
       .filter((p: any) => p.is_active !== false);
     const intra = gstinStateCode(seller.gstin) === gstinStateCode(buyer.gstin);
 
-    const itemRows =
-      plainItems.length > 0
-        ? plainItems
-        : [
-            {
-              item_name: 'Taxable supply',
-              description: 'Aggregate line (add line items for accurate HSN)',
-              quantity: 1,
-              unit_price: Number(invoice.subtotal),
-              total_price: Number(invoice.subtotal),
-              tax_rate:
-                Number(invoice.subtotal) > 0
-                  ? (Number(invoice.tax_amount) / Number(invoice.subtotal)) * 100
-                  : 0,
-              tax_amount: Number(invoice.tax_amount),
-              hsn_sac: null
-            }
-          ];
+    if (!plainItems.length || plainItems.some((item: any) => !/^[0-9]{4,8}$/.test(String(item.hsn_sac ?? '')))) {
+      return res.status(400).json({ success: false, message: 'IRN 발급에는 유효한 HSN/SAC 코드가 있는 품목이 필요합니다.' });
+    }
 
-    const lines = linesFromInvoiceRows({ items: itemRows as any, intraState: intra });
+    const lines = linesFromInvoiceRows({ items: plainItems, intraState: intra });
     const txn = normalizeTransactionType(invoice.transaction_type);
 
-    const payload = buildNicEInvoicePayload({
+    const payload = savedPayload ?? buildNicEInvoicePayload({
       seller,
       buyer,
       invoiceNumber: invoice.invoice_number,
@@ -1621,43 +1911,57 @@ export const generateEInvoiceIrn = async (req: RequestWithUser, res: Response) =
       }
     });
 
-    await invoice.update({
+    const [claimed] = await Invoice.update({
       irp_status: 'submitted',
       irp_submitted_at: new Date(),
       irp_last_error: null
+    }, {
+      where: {
+        ...whereClause,
+        approval_status: 'approved',
+        gst_irn: null,
+        status: { [Op.ne]: 'cancelled' },
+        irp_status: { [Op.in]: ['draft', 'failed'] }
+      }
     });
+    if (!claimed) {
+      return res.status(409).json({ success: false, message: '이미 발급되었거나 현재 발급할 수 없는 문서입니다.' });
+    }
 
+    let irp: Awaited<ReturnType<typeof submitPayloadToIrp>>;
     try {
-      const irp = await submitPayloadToIrp(payload);
-      await invoice.update({
-        gst_irn: irp.Irn,
-        gst_ack_no: irp.AckNo,
-        gst_ack_date: irp.AckDt,
-        signed_qr_code: irp.SignedQRCode,
-        irp_status: 'irn_generated',
-        status: 'generated',
-        gst_einvoice_payload: payload as any,
-        irp_last_error: null
-      });
-
-      const refreshed = await (Invoice as any).findOne({
-        where: { id: invoice.id },
-        include: [
-          {
-            model: Customer,
-            as: 'customer',
-            attributes: ['id', 'name', 'email', 'phone', 'address', 'business_number']
-          },
-          { model: InvoiceItem, as: 'items' }
-        ]
-      });
-
-      res.json({ success: true, data: refreshed });
+      irp = await submitPayloadToIrp(payload);
     } catch (err: any) {
       const msg = err?.message || 'IRP 처리 실패';
       await invoice.update({ irp_status: 'failed', irp_last_error: msg });
-      res.status(502).json({ success: false, message: msg });
+      return res.status(502).json({ success: false, message: msg });
     }
+
+    await invoice.update({
+      gst_irn: irp.Irn,
+      gst_ack_no: irp.AckNo,
+      gst_ack_date: irp.AckDt,
+      signed_qr_code: irp.SignedQRCode,
+      irp_status: 'irn_generated',
+      status: 'generated',
+      gst_einvoice_payload: payload as any,
+      irp_last_error: null
+    });
+
+    const refreshed = await (Invoice as any).findOne({
+      where: { id: invoice.id },
+      include: [
+        {
+          model: Customer,
+          as: 'customer',
+          attributes: ['id', 'name', 'email', 'phone', 'address', 'business_number']
+        },
+        { model: InvoiceItem, as: 'items' }
+      ]
+    });
+
+    res.json({ success: true, data: refreshed });
+
   } catch (error) {
     console.error('IRN 생성 오류:', error);
     res.status(500).json({ success: false, message: '서버 오류가 발생했습니다.' });
@@ -2370,6 +2674,11 @@ export const getExpenseReports = async (req: RequestWithUser, res: Response) => 
             data.requester_position = org.position;
           }
         }
+        const withoutCommentImages = ({ images: _images, replies, ...comment }: any): any => ({
+          ...comment,
+          ...(Array.isArray(replies) ? { replies: replies.map(withoutCommentImages) } : {})
+        });
+        data.comments = loadExpenseReportComments(row.comments).map(withoutCommentImages);
         return enrichExpenseCommentState(data, row, req.user);
       }),
     });
@@ -2414,7 +2723,7 @@ export const getExpenseReportById = async (req: RequestWithUser, res: Response) 
       }
     }
     const userId = Number(req.user?.id);
-    if (Number.isFinite(userId) && userId > 0) {
+    if (req.query.preserve_unread !== 'true' && Number.isFinite(userId) && userId > 0) {
       try {
         await markExpenseCommentsReadForUser(expense, userId);
       } catch (readError) {
@@ -2541,7 +2850,13 @@ const normalizeExpenseAttachments = (value: unknown): ExpenseAttachmentRecord[] 
 const expenseHasTaxInvoice = (attachments: unknown) =>
   normalizeExpenseAttachments(attachments).some((row) => row.invoiceType === 'tax');
 
+const isExpensePettyCash = (itemsValue: unknown) => {
+  const meta = mergeExpenseItemsMeta(itemsValue, {}).meta;
+  return (meta.formType || meta.form_type) === 'petty_cash';
+};
+
 const isExpensePrepaidMeta = (itemsValue: any) => {
+  if (isExpensePettyCash(itemsValue)) return false;
   const meta = mergeExpenseItemsMeta(itemsValue, {}).meta || {};
   const v = meta.isPrepaid ?? meta.is_prepaid;
   return v === true || v === 'true' || v === 1 || v === '1';
@@ -2605,10 +2920,52 @@ const isExpenseGstForm = (itemsValue: any) => {
 const isExpenseStatutoryTaxVoucher = (itemsValue: any) =>
   isExpenseTdsForm(itemsValue) || isExpenseGstForm(itemsValue);
 
+const isExpenseSalaryAdvance = (itemsValue: unknown) => {
+  const meta = mergeExpenseItemsMeta(itemsValue, {}).meta;
+  const formType = String(meta.formType || meta.form_type || '').trim().toLowerCase();
+  return formType === 'salary_advance' || ((!formType || formType === 'general') && meta.salaryAdvance === true);
+};
+
+const expenseRequiresReceiptOrRemarks = (itemsValue: unknown) =>
+  !isExpenseStatutoryTaxVoucher(itemsValue) && !isExpenseSalaryAdvance(itemsValue) && !isExpensePettyCash(itemsValue);
+
+async function setEmployeeExpenseRecipient(items: unknown, tenantId: number, requesterId: number, transaction?: Transaction) {
+  const pettyCash = isExpensePettyCash(items);
+  if (!pettyCash && !isExpenseSalaryAdvance(items)) return items;
+  const requester = await User.findOne({
+    where: { id: requesterId, tenant_id: tenantId },
+    attributes: ['username', 'email', 'phone', 'bank_name', 'bank_account', 'bank_ifsc'],
+    transaction,
+  });
+  const normalized = mergeExpenseItemsMeta(items, {
+    partnerId: '', partner_id: '', department: '', gstNumber: '', gst_number: '',
+    partnerName: '', partner_name: '', companyName: '',
+    partnerRepresentative: '', partnerPan: '', partnerAddress: '', partnerPhone: '', partnerEmail: '',
+    advanceRecipientId: requesterId,
+    advanceRecipientEmail: requester?.email ?? '',
+    advanceRecipientPhone: requester?.phone ?? '',
+    acHolder: requester?.bank_account ? requester.username : '',
+    accountHolder: '',
+    bank: requester?.bank_name ?? '',
+    accountNumber: requester?.bank_account ?? '',
+    ifsc: requester?.bank_ifsc ?? '',
+    ...(pettyCash ? {
+      noInvoice: true, invoiceMode: 'none', isPrepaid: false,
+      perLineGst: false, igstRate: 0, cgstRate: 0, sgstRate: 0, tdsEnabled: false, tdsRate: 0,
+    } : {}),
+  });
+  if (pettyCash) {
+    normalized.rows = normalized.rows.map((row: Record<string, unknown>) => ({
+      ...row, igstRate: 0, cgstRate: 0, sgstRate: 0, tdsRate: 0,
+    }));
+  }
+  return normalized;
+}
+
 const receiptOrRemarksRequiredMessage =
   '영수증을 첨부하거나, 영수증이 없으면 비고에 설명을 입력해주세요.';
 
-const allocateExpenseVoucherNo = async (
+export const allocateExpenseVoucherNo = async (
   tenantId: number,
   companyId: number,
   transaction?: any
@@ -3170,6 +3527,17 @@ const notifyExpenseReportRevisionRejected = (req: RequestWithUser, expense: any)
 };
 
 // 지출결의서 생성
+const invalidSalaryAdvance = (items: unknown, amount: unknown, currency: unknown) => {
+  const meta = mergeExpenseItemsMeta(items, {}).meta;
+  if (meta.salaryAdvance !== true) return false;
+  const monthly = Number(meta.salaryAdvanceMonthly);
+  const total = Number(amount);
+  return currency !== 'INR' || !Number.isFinite(total) ||
+    !Number.isFinite(monthly) || monthly < 0.01 || monthly > total ||
+    Math.abs(monthly * 100 - Math.round(monthly * 100)) > 1e-7;
+};
+const invalidSalaryAdvanceMessage = '급여 가불은 INR로 작성하고, 월 차감액은 0보다 크고 결의 금액 이하로 입력해 주세요.';
+
 export const createExpenseReport = async (req: RequestWithUser, res: Response) => {
   try {
     const { tenant_id, id: requester_id } = req.user;
@@ -3209,13 +3577,16 @@ export const createExpenseReport = async (req: RequestWithUser, res: Response) =
     const safeTitle = typeof title === 'string' ? title : '';
     const safePurpose = typeof purpose === 'string' ? purpose : '';
     const createStatus = status === 'submitted' ? 'submitted' : 'draft';
+    if (createStatus === 'submitted' && invalidSalaryAdvance(items, total_amount, currency)) {
+      return res.status(400).json({ success: false, message: invalidSalaryAdvanceMessage });
+    }
 
     if (createStatus === 'submitted' && !safeTitle.trim()) {
       return res.status(400).json({ success: false, message: '필수 항목이 누락되었습니다.' });
     }
     if (
       createStatus === 'submitted' &&
-      !isExpenseStatutoryTaxVoucher(items) &&
+      expenseRequiresReceiptOrRemarks(items) &&
       !expenseHasReceipts(attachments) &&
       !expenseHasRemarks(items, notes)
     ) {
@@ -3229,7 +3600,7 @@ export const createExpenseReport = async (req: RequestWithUser, res: Response) =
     );
     // 초안 자동생성 시 거래처가 비어 있어도 허용. 제출·거래처 선택 시에만 배정 범위 검사.
     const shouldCheckClientScope =
-      clientScope.enforced && (createStatus === 'submitted' || partnerIdHint > 0);
+      clientScope.enforced && !isExpensePettyCash(items) && (createStatus === 'submitted' || partnerIdHint > 0);
     if (
       shouldCheckClientScope &&
       !expenseMatchesAssignedScope({ items: previewItems, title: safeTitle }, clientScope)
@@ -3276,12 +3647,17 @@ export const createExpenseReport = async (req: RequestWithUser, res: Response) =
           });
 
           const voucherNo = await allocateExpenseVoucherNo(tenant_id, company_id, transaction);
-          const itemsWithVoucher = mergeExpenseItemsMeta(items, { voucherNo });
+          const recipientItems = await setEmployeeExpenseRecipient(items, tenant_id, requester_id, transaction);
+          const pettyCashSpendingReport = createStatus === 'submitted' && isExpensePettyCash(recipientItems)
+            ? await readPettyCashSpendingReport(tenant_id, company_id, requester_id, transaction) : null;
+          const itemsWithVoucher = mergeExpenseItemsMeta(recipientItems, {
+            voucherNo, pettyCashExpenseId: null, pettyCashSpendingReport,
+          });
           const voucherPartnerId = Number(
             itemsWithVoucher?.meta?.partnerId ?? itemsWithVoucher?.meta?.partner_id ?? 0
           );
           const checkScopeInTx =
-            clientScope.enforced && (createStatus === 'submitted' || voucherPartnerId > 0);
+            clientScope.enforced && !isExpensePettyCash(itemsWithVoucher) && (createStatus === 'submitted' || voucherPartnerId > 0);
           if (
             checkScopeInTx &&
             !expenseMatchesAssignedScope({ items: itemsWithVoucher, title: safeTitle }, clientScope)
@@ -3456,11 +3832,30 @@ export const updateExpenseReport = async (req: RequestWithUser, res: Response) =
     }
 
     const existingNo = readExpenseVoucherNo(expense.items);
+    const existingMeta = mergeExpenseItemsMeta(expense.items, {}).meta;
     if (nextBody.items != null) {
+      const nextIsPettyCash = isExpensePettyCash(nextBody.items);
+      if (isExpensePettyCash(expense.items) && !nextIsPettyCash &&
+          (!isDraftEdit || existingMeta.pettyCashExpenseId)) {
+        return res.status(400).json({ success: false, message: 'Petty Cash 전표 유형은 변경할 수 없습니다.' });
+      }
       nextBody.items = mergeExpenseItemsMeta(
-        nextBody.items,
-        { voucherNo: existingNo || await allocateExpenseVoucherNo(tenant_id, company_id) }
+        await setEmployeeExpenseRecipient(nextBody.items, tenant_id, user_id),
+        {
+          voucherNo: existingNo || await allocateExpenseVoucherNo(tenant_id, company_id),
+          pettyCashExpenseId: null,
+          pettyCashSpendingReport: nextIsPettyCash ? existingMeta.pettyCashSpendingReport ?? null : null,
+        }
       );
+      if (existingMeta.pettyCashExpenseId) {
+        const { approvedById, checkedById, remarks } = nextBody.items.meta;
+        nextBody.items = mergeExpenseItemsMeta(expense.items, { approvedById, checkedById, remarks });
+      }
+    }
+    if (isSubmit && invalidSalaryAdvance(
+      nextBody.items ?? expense.items, nextBody.total_amount ?? expense.total_amount, nextBody.currency ?? expense.currency
+    )) {
+      return res.status(400).json({ success: false, message: invalidSalaryAdvanceMessage });
     }
 
     const incomingApproverId =
@@ -3475,7 +3870,8 @@ export const updateExpenseReport = async (req: RequestWithUser, res: Response) =
     }
     if (
       isSubmit &&
-      !isExpenseStatutoryTaxVoucher(nextBody.items != null ? nextBody.items : expense.items) &&
+      !existingMeta.pettyCashExpenseId &&
+      expenseRequiresReceiptOrRemarks(nextBody.items ?? expense.items) &&
       !expenseHasReceipts(nextBody.attachments != null ? nextBody.attachments : expense.attachments) &&
       !expenseHasRemarks(nextBody.items != null ? nextBody.items : expense.items, nextBody.notes != null ? nextBody.notes : expense.notes)
     ) {
@@ -3489,7 +3885,7 @@ export const updateExpenseReport = async (req: RequestWithUser, res: Response) =
         typeof nextBody.title === 'string' ? nextBody.title : String(expense.title || '');
       if (
         clientScope.enforced &&
-        !expenseMatchesAssignedScope({ items: scopeItems, title: scopeTitle }, clientScope)
+        !expenseMatchesAssignedScope({ items: scopeItems, title: scopeTitle, requester_id: expense.requester_id }, clientScope)
       ) {
         return res.status(403).json({
           success: false,
@@ -3524,6 +3920,12 @@ export const updateExpenseReport = async (req: RequestWithUser, res: Response) =
         nextBody.approval_flow = assigned.approval_flow;
         nextBody.items = assigned.items;
       }
+    }
+    if (isSubmit && isExpensePettyCash(nextBody.items ?? expense.items) &&
+        !existingMeta.pettyCashExpenseId && !existingMeta.pettyCashSpendingReport) {
+      nextBody.items = mergeExpenseItemsMeta(nextBody.items ?? expense.items, {
+        pettyCashSpendingReport: await readPettyCashSpendingReport(tenant_id, company_id, Number(expense.requester_id)),
+      });
     }
 
     {
@@ -3564,7 +3966,9 @@ export const updateExpenseReport = async (req: RequestWithUser, res: Response) =
       nextBody.status = isSubmit ? 'submitted' : prevStatus;
     }
     nextBody.currency = 'INR';
-    if (nextBody.total_amount != null) {
+    if (existingMeta.pettyCashExpenseId) {
+      nextBody.total_amount = expense.total_amount;
+    } else if (nextBody.total_amount != null) {
       const n = Number(nextBody.total_amount) || 0;
       nextBody.total_amount = n >= 0 ? Math.floor(n) : Math.ceil(n);
     }
@@ -3607,6 +4011,12 @@ export const deleteExpenseReport = async (req: RequestWithUser, res: Response) =
     const paymentStatus = String(expense.payment_request_status || '').toLowerCase();
     const remaining = getExpenseRemainingAmount(expense);
     const status = String(expense.status || '');
+    if (mergeExpenseItemsMeta(expense.items, {}).meta.pettyCashExpenseId) {
+      return res.status(409).json({ success: false, message: '원장 지출에 연결된 Petty Cash 전표는 삭제할 수 없습니다.' });
+    }
+    if (isExpensePettyCash(expense.items) && Number(expense.paid_amount) > 0) {
+      return res.status(409).json({ success: false, message: '운영금 지급 기록이 있는 Petty Cash 전표는 삭제할 수 없습니다.' });
+    }
     const total = roundMoney(Number(expense.total_amount || 0));
     const isZeroAmount = !(total > 0);
     // root: 0원(빈 초안/오분류 paid) 문서는 상태와 무관하게 소프트 삭제
@@ -3679,7 +4089,8 @@ export const updateExpenseReportStatus = async (req: RequestWithUser, res: Respo
         return res.status(400).json({ success: false, message: '승인권자를 선택해주세요.' });
       }
       if (
-        !isExpenseStatutoryTaxVoucher(expense.items) &&
+        !mergeExpenseItemsMeta(expense.items, {}).meta.pettyCashExpenseId &&
+        expenseRequiresReceiptOrRemarks(expense.items) &&
         !expenseHasReceipts(expense.attachments) &&
         !expenseHasRemarks(expense.items, expense.notes)
       ) {
@@ -3701,6 +4112,9 @@ export const updateExpenseReportStatus = async (req: RequestWithUser, res: Respo
     }
 
     if (status === 'rejected') {
+      if (isExpensePettyCash(expense.items) && Number(expense.paid_amount) > 0) {
+        return res.status(409).json({ success: false, message: '운영금 지급 기록이 있는 Petty Cash 전표는 반려할 수 없습니다.' });
+      }
       const isRevisionReject = String(rejectKindRaw || 'final').toLowerCase() === 'revision';
       // root: 승인·지급 완료 후에도 반려/수정반려 가능. 그 외는 기존 제한 유지
       if (!isRootActor && isRevisionReject && isExpensePaymentCompleted(expense)) {
@@ -3829,6 +4243,17 @@ export const updateExpenseReportStatus = async (req: RequestWithUser, res: Respo
         patch.bank_transfer_provider = 'prepaid';
         patch.bank_transfer_status = 'success';
         patch.bank_transfer_logs = transferLogs;
+      }
+    }
+    if (status === 'submitted' && isExpensePettyCash(patch.items ?? expense.items)) {
+      const items = patch.items ?? expense.items;
+      const meta = mergeExpenseItemsMeta(items, {}).meta;
+      if (!meta.pettyCashExpenseId && !meta.pettyCashSpendingReport) {
+        patch.items = mergeExpenseItemsMeta(items, {
+          pettyCashSpendingReport: await readPettyCashSpendingReport(
+            Number(expense.tenant_id), Number(expense.company_id), Number(expense.requester_id)
+          ),
+        });
       }
     }
     await expense.update(patch);
@@ -4346,10 +4771,16 @@ const roundMoney = (value: number) => {
   return n >= 0 ? Math.floor(n) : Math.ceil(n);
 };
 
+const roundExpensePayment = (expense: any, amount: number) =>
+  mergeExpenseItemsMeta(expense.items, {}).meta.pettyCashExpenseId
+    ? Math.round((amount + Number.EPSILON) * 100) / 100
+    : roundMoney(amount);
+
 const getExpenseRemainingAmount = (expense: any) => {
-  const total = roundMoney(Number(expense.total_amount || 0));
-  const paid = roundMoney(Number(expense.paid_amount || 0));
-  return roundMoney(Math.max(0, total - paid));
+  return roundExpensePayment(expense, Math.max(0,
+    roundExpensePayment(expense, Number(expense.total_amount || 0)) -
+    roundExpensePayment(expense, Number(expense.paid_amount || 0))
+  ));
 };
 
 const isExpensePaymentCompleted = (expense: any) => {
@@ -4392,10 +4823,10 @@ const buildBankTransferPayload = (expense: any, transferAmount?: number) => {
   const meta = parseExpenseItemsMeta(expense.items);
   const total = Number(expense.total_amount || 0);
   const paid = Number(expense.paid_amount || 0);
-  const remaining = Math.max(0, roundMoney(total - paid));
+  const remaining = Math.max(0, roundExpensePayment(expense, total - paid));
   const amount =
     transferAmount != null && Number.isFinite(Number(transferAmount))
-      ? roundMoney(Number(transferAmount))
+      ? roundExpensePayment(expense, Number(transferAmount))
       : remaining > 0
         ? remaining
         : total;
@@ -4612,8 +5043,16 @@ export const completeExpensePayment = async (req: RequestWithUser, res: Response
       });
     }
 
-    const totalAmount = roundMoney(Number(expense.total_amount || 0));
-    const paidBefore = roundMoney(Number(expense.paid_amount || 0));
+    const totalAmount = roundExpensePayment(expense, Number(expense.total_amount || 0));
+    if (invalidSalaryAdvance(expense.items, totalAmount, expense.currency)) {
+      return res.status(400).json({ success: false, message: invalidSalaryAdvanceMessage });
+    }
+    if (mergeExpenseItemsMeta(expense.items, {}).meta.salaryAdvance === true && !(await User.count({
+      where: { id: expense.requester_id, tenant_id: expense.tenant_id, company_id: expense.company_id, status: 'active' }
+    }))) {
+      return res.status(400).json({ success: false, message: '급여 가불은 지급 회사에 소속된 활성 직원만 받을 수 있습니다.' });
+    }
+    const paidBefore = roundExpensePayment(expense, Number(expense.paid_amount || 0));
     const remaining = getExpenseRemainingAmount(expense);
     if (remaining <= 0) {
       return res.status(400).json({ success: false, message: 'Already fully paid.' });
@@ -4621,7 +5060,7 @@ export const completeExpensePayment = async (req: RequestWithUser, res: Response
 
     const requestedAmount =
       amountBody != null && amountBody !== ''
-        ? roundMoney(Number(amountBody))
+        ? roundExpensePayment(expense, Number(amountBody))
         : remaining;
     if (!Number.isFinite(requestedAmount) || requestedAmount <= 0) {
       return res.status(400).json({ success: false, message: 'Invalid remittance amount.' });
@@ -4636,7 +5075,7 @@ export const completeExpensePayment = async (req: RequestWithUser, res: Response
     const proofPath = path
       .join('expense-remittance-proofs', proofFile.filename)
       .replace(/\\/g, '/');
-    const paidAfter = roundMoney(paidBefore + requestedAmount);
+    const paidAfter = roundExpensePayment(expense, paidBefore + requestedAmount);
     const isFullPayment = requestedAmount >= remaining - 0.001;
     const hasTaxInvoice = expenseHasTaxInvoice(expense.attachments);
     const noInvoice = isExpenseNoInvoiceMeta(expense.items);
@@ -4695,7 +5134,7 @@ export const completeExpensePayment = async (req: RequestWithUser, res: Response
           : 'Partial remittance ' +
             requestedAmount +
             ' recorded. Remaining ' +
-            roundMoney(totalAmount - paidAfter) +
+            roundExpensePayment(expense, totalAmount - paidAfter) +
             '.',
       'success',
       { expenseId: expense.id, expenseNo: expense.expense_id }
@@ -4706,7 +5145,7 @@ export const completeExpensePayment = async (req: RequestWithUser, res: Response
       success: true,
       data: sanitizeExpenseForUser(expense, req.user),
       paid_amount: paidAfter,
-      remaining_amount: roundMoney(totalAmount - paidAfter),
+      remaining_amount: roundExpensePayment(expense, totalAmount - paidAfter),
       awaiting_tax_invoice: awaitingTaxInvoice,
       proof: proofPath
     });
@@ -5007,7 +5446,7 @@ export const getAssetDepreciationSchedule = async (req: RequestWithUser, res: Re
 };
 
 /** 일반·전자 세금계산서 공통: 내부 승인 */
-export const approveInvoice = async (req: RequestWithUser, res: Response) => {
+const approveInvoiceFor = (eInvoice: boolean) => async (req: RequestWithUser, res: Response) => {
   try {
     await ensureInvoiceColumns();
     const { id } = req.params;
@@ -5016,7 +5455,7 @@ export const approveInvoice = async (req: RequestWithUser, res: Response) => {
     const userId = req.user?.id;
     const userRole = req.user?.role;
 
-    const whereClause: any = { id, is_active: true };
+    const whereClause: any = { id, is_active: true, ...(eInvoice ? { invoice_category: 'e_invoice', status: { [Op.ne]: 'cancelled' } } : {}) };
     if (userRole !== 'root' && userRole !== 'audit') {
       whereClause.tenant_id = tenantId;
       whereClause.company_id = companyId;
@@ -5059,7 +5498,7 @@ export const approveInvoice = async (req: RequestWithUser, res: Response) => {
   }
 };
 
-export const rejectInvoice = async (req: RequestWithUser, res: Response) => {
+const rejectInvoiceFor = (eInvoice: boolean) => async (req: RequestWithUser, res: Response) => {
   try {
     await ensureInvoiceColumns();
     const { id } = req.params;
@@ -5068,7 +5507,7 @@ export const rejectInvoice = async (req: RequestWithUser, res: Response) => {
     const userId = req.user?.id;
     const userRole = req.user?.role;
 
-    const whereClause: any = { id, is_active: true };
+    const whereClause: any = { id, is_active: true, ...(eInvoice ? { invoice_category: 'e_invoice', status: { [Op.ne]: 'cancelled' } } : {}) };
     if (userRole !== 'root' && userRole !== 'audit') {
       whereClause.tenant_id = tenantId;
       whereClause.company_id = companyId;
@@ -5105,6 +5544,11 @@ export const rejectInvoice = async (req: RequestWithUser, res: Response) => {
     res.status(500).json({ success: false, message: '인보이스 반려 중 오류가 발생했습니다.' });
   }
 };
+
+export const approveInvoice = approveInvoiceFor(false);
+export const rejectInvoice = rejectInvoiceFor(false);
+export const approveEInvoice = approveInvoiceFor(true);
+export const rejectEInvoice = rejectInvoiceFor(true);
 
 const sameExpenseCommentId = (left: unknown, right: unknown): boolean => {
   const a = Number(left);
@@ -5297,10 +5741,27 @@ export const addExpenseReportComment = async (req: RequestWithUser, res: Respons
   try {
     const { id } = req.params;
     const commentText = String(req.body?.comment || '').trim();
+    const images = req.body?.images ?? [];
+    const maxImageBytes = 1024 * 1024;
+    if (!Array.isArray(images) || images.length > 3 || images.some((image: unknown) => {
+      if (typeof image !== 'string' || image.length > Math.ceil(maxImageBytes / 3) * 4 + 32) return true;
+      const match = /^data:image\/(png|jpeg|gif|webp);base64,([A-Za-z0-9+/]+={0,2})$/.exec(image);
+      if (!match) return true;
+      const bytes = Buffer.from(match[2], 'base64');
+      if (bytes.length > maxImageBytes || bytes.toString('base64') !== match[2]) return true;
+      switch (match[1]) {
+        case 'png': return bytes.subarray(0, 8).toString('hex') !== '89504e470d0a1a0a';
+        case 'jpeg': return bytes.subarray(0, 3).toString('hex') !== 'ffd8ff';
+        case 'gif': return !/^GIF8[79]a$/.test(bytes.subarray(0, 6).toString('ascii'));
+        default: return bytes.subarray(0, 4).toString('ascii') !== 'RIFF' || bytes.subarray(8, 12).toString('ascii') !== 'WEBP';
+      }
+    })) {
+      return res.status(400).json({ success: false, message: 'PNG, JPEG, GIF, WebP images only. Up to 3 images, 1 MB each.' });
+    }
     const parentIdRaw = req.body?.parentId ?? req.body?.parent_id;
     const parentId =
       parentIdRaw != null && parentIdRaw !== '' ? Number(parentIdRaw) : null;
-    if (!commentText) {
+    if (!commentText && images.length === 0) {
       return res.status(400).json({ success: false, message: '댓글 내용을 입력해주세요.' });
     }
     if (parentId != null && (!Number.isFinite(parentId) || parentId <= 0)) {
@@ -5325,6 +5786,7 @@ export const addExpenseReportComment = async (req: RequestWithUser, res: Respons
       userId: req.user?.id,
       userName: req.user?.username || '알 수 없음',
       comment: commentText,
+      ...(images.length > 0 ? { images } : {}),
       createdAt: new Date().toISOString(),
       parentId: parentId || null,
       replies: [] as any[],

@@ -5,6 +5,7 @@ import ko from './ko';
 export type AppLanguage = 'ko' | 'en';
 
 const loadedLanguages = new Set<string>(['ko']);
+let requestedLanguage: AppLanguage | undefined;
 
 /** OS/브라우저 언어: 한국어면 ko, 그 외는 모두 en */
 export function detectOsLanguage(): AppLanguage {
@@ -20,12 +21,13 @@ export function detectOsLanguage(): AppLanguage {
 
 /** 비활성 언어 번역은 필요 시에만 동적 로드 */
 export async function ensureI18nLanguage(lang: AppLanguage): Promise<void> {
+  requestedLanguage = lang;
   if (!loadedLanguages.has(lang)) {
     const mod = lang === 'en' ? await import('./en') : await import('./ko');
     i18n.addResourceBundle(lang, 'translation', mod.default.translation, true, true);
     loadedLanguages.add(lang);
   }
-  await i18n.changeLanguage(lang);
+  if (requestedLanguage === lang) await i18n.changeLanguage(lang);
 }
 
 const SEO_FALLBACK: Record<AppLanguage, { title: string; description: string }> = {

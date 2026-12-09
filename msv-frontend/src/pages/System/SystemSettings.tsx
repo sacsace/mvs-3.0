@@ -53,7 +53,8 @@ import { useTranslation } from 'react-i18next';
 import { systemSettingsService } from '../../services/api';
 import { getUploadUrl } from '../../utils/uploadUrl';
 import { useStore, useMenuStore } from '../../store';
-import { ensureI18nLanguage } from '../../locales/i18n';
+import { useReferenceDataStore } from '../../store/referenceDataStore';
+import i18n, { ensureI18nLanguage } from '../../locales/i18n';
 import { canAccessSystemLoginHistory } from '../../utils/canAccessSystemLoginHistory';
 import SystemLoginHistoryTab from './SystemLoginHistoryTab';
 import { usePageMenuPermission } from '../../context/MenuPermissionContext';
@@ -308,13 +309,13 @@ const SystemSettings: React.FC = () => {
       }
     } catch (error: any) {
       // Network Error인 경우 서버 연결 문제 안내
-      let errorMessage = '설정을 불러오는 중 오류가 발생했습니다.';
+      let errorMessage = i18n.t('systemSettings.loadError');
       if (error.message === 'Network Error' || error.code === 'ERR_NETWORK') {
-        errorMessage = '서버에 연결할 수 없습니다. 서버가 실행 중인지 확인해주세요.';
+        errorMessage = i18n.t('systemSettings.connectionError');
       } else if (error.response?.status === 401) {
-        errorMessage = '인증이 필요합니다. 다시 로그인해주세요.';
+        errorMessage = i18n.t('systemSettings.loginRequired');
       } else if (error.response?.status === 403) {
-        errorMessage = '접근 권한이 없습니다. root 권한이 필요합니다.';
+        errorMessage = i18n.t('systemSettings.rootRequired');
       } else if (error.response?.data?.message) {
         errorMessage = error.response.data.message;
       }
@@ -411,7 +412,7 @@ const SystemSettings: React.FC = () => {
     if (!navigator.geolocation) {
       setSnackbar({
         open: true,
-        message: '이 브라우저에서는 위치 정보를 사용할 수 없습니다.',
+        message: t('systemSettings.geolocationUnavailable'),
         severity: 'error'
       });
       return;
@@ -437,7 +438,7 @@ const SystemSettings: React.FC = () => {
       () => {
         setSnackbar({
           open: true,
-          message: '현재 위치를 가져올 수 없습니다. 위치 권한을 확인해주세요.',
+          message: t('systemSettings.geolocationError'),
           severity: 'error'
         });
         setLocatingOffice(false);
@@ -459,9 +460,12 @@ const SystemSettings: React.FC = () => {
       }
       const response = await systemSettingsService.saveSettings(payload);
       if (response.success) {
+        if (canManageAll && user?.company_id) {
+          useReferenceDataStore.getState().invalidateCompanies([user.company_id]);
+        }
         setSnackbar({
           open: true,
-          message: '설정이 저장되었습니다.',
+          message: t('systemSettings.settingsSaved'),
           severity: 'success'
         });
         
@@ -475,7 +479,7 @@ const SystemSettings: React.FC = () => {
     } catch (error: any) {
       setSnackbar({
         open: true,
-        message: error.response?.data?.message || '설정 저장 중 오류가 발생했습니다.',
+        message: error.response?.data?.message || t('systemSettings.saveFailed'),
         severity: 'error'
       });
     } finally {
@@ -585,7 +589,7 @@ const SystemSettings: React.FC = () => {
       if (!file.type.startsWith('image/')) {
         setSnackbar({
           open: true,
-          message: '이미지 파일만 업로드할 수 있습니다.',
+          message: t('systemSettings.imageOnly'),
           severity: 'error'
         });
         return;
@@ -594,7 +598,7 @@ const SystemSettings: React.FC = () => {
       if (file.size > 5 * 1024 * 1024) { // 5MB 제한
         setSnackbar({
           open: true,
-          message: '파일 크기는 5MB 이하여야 합니다.',
+          message: t('systemSettings.imageSizeLimit'),
           severity: 'error'
         });
         return;
@@ -612,7 +616,7 @@ const SystemSettings: React.FC = () => {
     if (!previewLogo) {
       setSnackbar({
         open: true,
-        message: '로고 파일을 선택해주세요.',
+        message: t('systemSettings.selectLogo'),
         severity: 'error'
       });
       return;
@@ -622,6 +626,7 @@ const SystemSettings: React.FC = () => {
       setUploading(true);
       const response = await systemSettingsService.uploadLogo(previewLogo);
       if (response.success) {
+        if (user?.company_id) useReferenceDataStore.getState().invalidateCompanies([user.company_id]);
         setSettings(prev => ({
           ...prev,
           general: {
@@ -631,7 +636,7 @@ const SystemSettings: React.FC = () => {
         }));
         setSnackbar({
           open: true,
-          message: '로고가 업로드되었습니다.',
+          message: t('systemSettings.logoUploaded'),
           severity: 'success'
         });
         setOpenDialog(false);
@@ -639,7 +644,7 @@ const SystemSettings: React.FC = () => {
     } catch (error: any) {
       setSnackbar({
         open: true,
-        message: error.response?.data?.message || '로고 업로드 중 오류가 발생했습니다.',
+        message: error.response?.data?.message || t('systemSettings.logoUploadFailed'),
         severity: 'error'
       });
     } finally {
@@ -681,7 +686,7 @@ const SystemSettings: React.FC = () => {
     } catch (error: any) {
       setSnackbar({
         open: true,
-        message: error.response?.data?.message || '백업 실행 중 오류가 발생했습니다.',
+        message: error.response?.data?.message || t('systemSettings.backupFailed'),
         severity: 'error',
       });
     } finally {
@@ -869,7 +874,7 @@ const SystemSettings: React.FC = () => {
           <CardContent sx={{ ...CARD_CONTENT_COMPACT, flex: 1, display: 'flex', flexDirection: 'column' }}>
             <Box sx={SECTION_HEADER}>
               <SettingsIcon sx={{ mr: 0.75, color: 'primary.main', fontSize: 20 }} />
-              <Typography component="h2" sx={SECTION_TITLE}>일반 설정</Typography>
+              <Typography component="h2" sx={SECTION_TITLE}>{t('systemSettings.generalSettings')}</Typography>
             </Box>
             <Divider sx={SECTION_DIVIDER} />
             
@@ -882,10 +887,10 @@ const SystemSettings: React.FC = () => {
               </Avatar>
               <Box>
                 <Typography variant="body2" sx={{ fontWeight: 600, fontSize: '0.8125rem', lineHeight: 1.35 }}>
-                  회사 로고
+                  {t('systemSettings.companyLogo')}
                 </Typography>
                 <Button size="small" onClick={handleLogoUpload} disabled={!canManageAll} sx={{ mt: 0.25 }}>
-                  로고 변경
+                  {t('systemSettings.changeLogo')}
                 </Button>
               </Box>
             </Box>
@@ -894,7 +899,7 @@ const SystemSettings: React.FC = () => {
               <TextField
                 fullWidth
                 size="small"
-                label="회사명"
+                label={t('systemSettings.companyName')}
                 {...OUTLINED_FIELD}
                 value={settings.general.companyName}
                 onChange={(e) => handleSettingChange('general', 'companyName', e.target.value)}
@@ -920,13 +925,13 @@ const SystemSettings: React.FC = () => {
 
             <Box sx={FIELD_BLOCK}>
               <Typography sx={{ fontSize: '0.75rem', mb: 1.25, fontWeight: 500, color: 'text.primary', lineHeight: 1.45 }}>
-                사무실 위치 (출근 제한 기준)
+                {t('systemSettings.officeLocation')}
               </Typography>
               <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr' }, gap: 2, mb: 1.5 }}>
                 <TextField
                   size="small"
                   type="number"
-                  label="위도"
+                  label={t('systemSettings.latitude')}
                   {...OUTLINED_FIELD}
                   inputProps={{ step: '0.000001' }}
                   value={settings.general.officeLocation.latitude}
@@ -937,7 +942,7 @@ const SystemSettings: React.FC = () => {
                 <TextField
                   size="small"
                   type="number"
-                  label="경도"
+                  label={t('systemSettings.longitude')}
                   {...OUTLINED_FIELD}
                   inputProps={{ step: '0.000001' }}
                   value={settings.general.officeLocation.longitude}
@@ -950,7 +955,7 @@ const SystemSettings: React.FC = () => {
                 <TextField
                   size="small"
                   type="number"
-                  label="허용 반경 (미터)"
+                  label={t('systemSettings.allowedRadius')}
                   {...OUTLINED_FIELD}
                   inputProps={{ min: 10, step: '10' }}
                   value={settings.general.officeLocation.radiusMeters}
@@ -967,20 +972,20 @@ const SystemSettings: React.FC = () => {
                     fullWidth
                     sx={{ ...mvsBodyOutlinedBtnSx, py: 1 }}
                   >
-                    {locatingOffice ? '위치 확인 중...' : '현재 위치 가져오기'}
+                    {locatingOffice ? t('systemSettings.locating') : t('systemSettings.getCurrentLocation')}
                   </Button>
                 </Box>
               </Box>
               <Typography variant="caption" color="text.secondary" sx={{ mt: 1, display: 'block', fontSize: '0.7rem', lineHeight: 1.5 }}>
-                등록된 위치에서만 출근할 수 있습니다.
+                {t('systemSettings.registeredLocationOnly')}
               </Typography>
             </Box>
 
             <Box sx={FIELD_BLOCK}>
               <TextField
-                label="시간대"
+                label={t('systemSettings.timeZone')}
                 {...OUTLINED_FIELD}
-                value="인도 표준시 (IST)"
+                value={t('systemSettings.indiaStandardTime')}
                 fullWidth
                 size="small"
                 disabled
@@ -991,7 +996,7 @@ const SystemSettings: React.FC = () => {
                 }}
               />
               <Typography variant="caption" color="text.secondary" sx={{ mt: 1, display: 'block', fontSize: '0.7rem', lineHeight: 1.5 }}>
-                시간대는 항상 인도 표준시(IST)로 고정됩니다.
+                {t('systemSettings.indiaTimeFixed')}
               </Typography>
             </Box>
 
@@ -1000,7 +1005,7 @@ const SystemSettings: React.FC = () => {
                 fullWidth
                 size="small"
                 select
-                label="언어"
+                label={t('systemSettings.languageLabel')}
                 {...OUTLINED_FIELD}
                 value={settings.general.language}
                 onChange={(e) => handleSettingChange('general', 'language', e.target.value)}
@@ -1016,7 +1021,7 @@ const SystemSettings: React.FC = () => {
                 fullWidth
                 size="small"
                 select
-                label="통화"
+                label={t('systemSettings.currency')}
                 {...OUTLINED_FIELD}
                 value="INR"
                 variant="outlined"
@@ -1043,7 +1048,7 @@ const SystemSettings: React.FC = () => {
           <CardContent sx={SETTINGS_RIGHT_CARD_CONTENT_SX}>
             <Box sx={SECTION_HEADER}>
               <DisplaySettingsIcon sx={{ mr: 0.75, color: 'primary.main', fontSize: 20 }} />
-              <Typography component="h2" sx={SECTION_TITLE}>화면 설정</Typography>
+              <Typography component="h2" sx={SECTION_TITLE}>{t('systemSettings.appearanceSettings')}</Typography>
             </Box>
             <Divider sx={SECTION_DIVIDER} />
 
@@ -1052,7 +1057,7 @@ const SystemSettings: React.FC = () => {
                 <NotificationsOutlinedIcon sx={{ fontSize: 20, color: 'secondary.main', mt: 0.15, flexShrink: 0 }} />
                 <Box sx={{ minWidth: 0 }}>
                   <Typography variant="body2" sx={{ fontWeight: 600, fontSize: '0.8125rem', lineHeight: 1.4 }}>
-                    {settingLabel('알림 표시', 'appearance', 'showNotifications')}
+                    {settingLabel(t('systemSettings.showNotifications'), 'appearance', 'showNotifications')}
                   </Typography>
                   <Typography
                     variant="caption"
@@ -1061,7 +1066,7 @@ const SystemSettings: React.FC = () => {
                   >
                     {isSettingUiDisabled('appearance', 'showNotifications')
                       ? t('systemSettings.appearance.showNotificationsComingSoon')
-                      : '헤더 영역에 알림 벨 아이콘을 표시합니다.'}
+                      : t('systemSettings.showNotificationsHint')}
                   </Typography>
                 </Box>
               </Box>
@@ -1081,7 +1086,7 @@ const SystemSettings: React.FC = () => {
           <CardContent sx={SETTINGS_RIGHT_CARD_CONTENT_SX}>
             <Box sx={SECTION_HEADER}>
               <NotificationsIcon sx={{ mr: 0.75, color: 'primary.main', fontSize: 20 }} />
-              <Typography component="h2" sx={SECTION_TITLE}>알림 설정</Typography>
+              <Typography component="h2" sx={SECTION_TITLE}>{t('systemSettings.notificationSettings')}</Typography>
             </Box>
             <Divider sx={SECTION_DIVIDER} />
 
@@ -1112,7 +1117,7 @@ const SystemSettings: React.FC = () => {
                     disabled={settingControlDisabled('notifications', 'emailNotifications')}
                   />
                 }
-                label={settingLabel('이메일 알림', 'notifications', 'emailNotifications')}
+                label={settingLabel(t('systemSettings.emailNotifications'), 'notifications', 'emailNotifications')}
                 sx={{ ...SWITCH_LABEL, mb: 0 }}
               />
 
@@ -1125,7 +1130,7 @@ const SystemSettings: React.FC = () => {
                     disabled={settingControlDisabled('notifications', 'pushNotifications')}
                   />
                 }
-                label={settingLabel('푸시 알림', 'notifications', 'pushNotifications')}
+                label={settingLabel(t('systemSettings.pushNotifications'), 'notifications', 'pushNotifications')}
                 sx={{ ...SWITCH_LABEL, mb: 0 }}
               />
 
@@ -1138,7 +1143,7 @@ const SystemSettings: React.FC = () => {
                     disabled={settingControlDisabled('notifications', 'smsNotifications')}
                   />
                 }
-                label={settingLabel('SMS 알림', 'notifications', 'smsNotifications')}
+                label={settingLabel(t('systemSettings.smsNotifications'), 'notifications', 'smsNotifications')}
                 sx={{ ...SWITCH_LABEL, mb: 0 }}
               />
 
@@ -1151,7 +1156,7 @@ const SystemSettings: React.FC = () => {
                     disabled={settingControlDisabled('notifications', 'taskReminders')}
                   />
                 }
-                label={settingLabel('업무 알림', 'notifications', 'taskReminders')}
+                label={settingLabel(t('systemSettings.workNotifications'), 'notifications', 'taskReminders')}
                 sx={{ ...SWITCH_LABEL, mb: 0 }}
               />
 
@@ -1164,7 +1169,7 @@ const SystemSettings: React.FC = () => {
                     disabled={settingControlDisabled('notifications', 'systemAlerts')}
                   />
                 }
-                label={settingLabel('시스템 알림', 'notifications', 'systemAlerts')}
+                label={settingLabel(t('systemSettings.systemNotifications'), 'notifications', 'systemAlerts')}
                 sx={{ ...SWITCH_LABEL, mb: 0 }}
               />
             </Box>
@@ -1176,7 +1181,7 @@ const SystemSettings: React.FC = () => {
           <CardContent sx={SETTINGS_RIGHT_CARD_CONTENT_SX}>
             <Box sx={SECTION_HEADER}>
               <SecurityIcon sx={{ mr: 0.75, color: 'primary.main', fontSize: 20 }} />
-              <Typography component="h2" sx={SECTION_TITLE}>보안 설정</Typography>
+              <Typography component="h2" sx={SECTION_TITLE}>{t('systemSettings.securitySettings')}</Typography>
             </Box>
             <Divider sx={SECTION_DIVIDER} />
 
@@ -1185,7 +1190,7 @@ const SystemSettings: React.FC = () => {
                 fullWidth
                 size="small"
                 type="number"
-                label="최소 비밀번호 길이"
+                label={t('systemSettings.minimumPasswordLength')}
                 {...OUTLINED_FIELD}
                 value={settings.security.passwordMinLength}
                 onChange={(e) => handleSettingChange('security', 'passwordMinLength', parseInt(e.target.value))}
@@ -1199,7 +1204,7 @@ const SystemSettings: React.FC = () => {
                 fullWidth
                 size="small"
                 type="number"
-                label="세션 타임아웃 (분)"
+                label={t('systemSettings.sessionTimeout')}
                 {...OUTLINED_FIELD}
                 value={settings.security.sessionTimeout}
                 onChange={(e) => handleSettingChange('security', 'sessionTimeout', parseInt(e.target.value))}
@@ -1219,7 +1224,7 @@ const SystemSettings: React.FC = () => {
                   disabled={!canManageAll}
                 />
               }
-              label="특수문자 필수"
+              label={t('systemSettings.requireSpecialCharacters')}
               sx={{ ...SWITCH_LABEL, mb: 0 }}
             />
 
@@ -1232,7 +1237,7 @@ const SystemSettings: React.FC = () => {
                   disabled={settingControlDisabled('security', 'twoFactorAuth')}
                 />
               }
-              label={settingLabel('2단계 인증', 'security', 'twoFactorAuth')}
+              label={settingLabel(t('systemSettings.twoFactorAuthentication'), 'security', 'twoFactorAuth')}
               sx={{ ...SWITCH_LABEL, mb: 0 }}
             />
 
@@ -1245,7 +1250,7 @@ const SystemSettings: React.FC = () => {
                   disabled={settingControlDisabled('security', 'ipWhitelist')}
                 />
               }
-              label={settingLabel('IP 화이트리스트', 'security', 'ipWhitelist')}
+              label={settingLabel(t('systemSettings.ipAllowlist'), 'security', 'ipWhitelist')}
               sx={{ ...SWITCH_LABEL, mb: 0 }}
             />
             </Box>
@@ -1448,7 +1453,7 @@ const SystemSettings: React.FC = () => {
           <CardContent sx={CARD_CONTENT_COMPACT}>
             <Box sx={SECTION_HEADER}>
               <StorageIcon sx={{ mr: 0.75, color: 'primary.main', fontSize: 20 }} />
-              <Typography component="h2" sx={SECTION_TITLE}>백업 설정</Typography>
+              <Typography component="h2" sx={SECTION_TITLE}>{t('systemSettings.backupSettings')}</Typography>
             </Box>
             <Divider sx={SECTION_DIVIDER} />
 
@@ -1475,7 +1480,7 @@ const SystemSettings: React.FC = () => {
                       disabled={BACKUP_UI_DISABLED || !isRoot}
                     />
                   }
-                  label="자동 백업"
+                  label={t('systemSettings.automaticBackup')}
                   sx={{ ...SWITCH_LABEL, mb: 1 }}
                 />
 
@@ -1484,16 +1489,16 @@ const SystemSettings: React.FC = () => {
                     fullWidth
                     size="small"
                     select
-                    label="백업 주기"
+                    label={t('systemSettings.backupFrequency')}
                     {...OUTLINED_FIELD}
                     value={settings.backup.backupFrequency}
                     onChange={(e) => handleSettingChange('backup', 'backupFrequency', e.target.value)}
                     disabled={BACKUP_UI_DISABLED || !isRoot}
                   >
-                    <MenuItem value="hourly">매시간</MenuItem>
-                    <MenuItem value="daily">매일</MenuItem>
-                    <MenuItem value="weekly">매주</MenuItem>
-                    <MenuItem value="monthly">매월</MenuItem>
+                    <MenuItem value="hourly">{t('systemSettings.hourly')}</MenuItem>
+                    <MenuItem value="daily">{t('systemSettings.daily')}</MenuItem>
+                    <MenuItem value="weekly">{t('systemSettings.weekly')}</MenuItem>
+                    <MenuItem value="monthly">{t('systemSettings.monthly')}</MenuItem>
                   </TextField>
                 </Box>
 
@@ -1502,7 +1507,7 @@ const SystemSettings: React.FC = () => {
                     fullWidth
                     size="small"
                     type="number"
-                    label="보관 기간 (일)"
+                    label={t('systemSettings.retentionDays')}
                     {...OUTLINED_FIELD}
                     value={settings.backup.retentionDays}
                     onChange={(e) => handleSettingChange('backup', 'retentionDays', parseInt(e.target.value))}
@@ -1522,7 +1527,7 @@ const SystemSettings: React.FC = () => {
                       disabled={BACKUP_UI_DISABLED}
                     />
                   }
-                  label="클라우드 백업"
+                  label={t('systemSettings.cloudBackup')}
                   sx={{ ...SWITCH_LABEL, mb: 0.5 }}
                 />
                 <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mb: 1.5, lineHeight: 1.5 }}>
@@ -1537,7 +1542,7 @@ const SystemSettings: React.FC = () => {
                   disabled={BACKUP_UI_DISABLED || !isRoot}
                   sx={{ ...mvsBodyOutlinedBtnSx, mb: 1 }}
                 >
-                  지금 백업하기
+                  {t('systemSettings.backUpNow')}
                 </Button>
 
                 <Typography variant="body2" color="text.secondary" sx={{ fontSize: '0.8125rem', lineHeight: 1.45, mb: 1 }}>
@@ -1679,7 +1684,7 @@ const SystemSettings: React.FC = () => {
       {/* 다이얼로그 */}
       <Dialog open={openDialog} onClose={() => setOpenDialog(false)} maxWidth="sm" fullWidth>
         <DialogTitle>
-          {dialogType === 'logo' ? '회사 로고 변경' : '백업 실행'}
+          {dialogType === 'logo' ? t('systemSettings.changeCompanyLogo') : t('systemSettings.runBackup')}
         </DialogTitle>
         <DialogContent>
           {dialogType === 'logo' ? (
@@ -1691,17 +1696,17 @@ const SystemSettings: React.FC = () => {
                     sx={{ width: 120, height: 120, mx: 'auto', mb: 2 }}
                   />
                   <Typography variant="body2" color="text.secondary">
-                    미리보기
+                    {t('systemSettings.preview')}
                   </Typography>
                 </Box>
               ) : (
                 <CloudUploadIcon sx={{ fontSize: 40, color: 'text.secondary', mb: 2 }} />
               )}
               <Typography variant="body1" gutterBottom>
-                로고 파일을 선택하세요
+                {t('systemSettings.chooseLogo')}
               </Typography>
               <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
-                이미지 파일만 업로드 가능 (최대 5MB)
+                {t('systemSettings.logoRestrictions')}
               </Typography>
               <Button 
                 variant="contained" 
@@ -1709,7 +1714,7 @@ const SystemSettings: React.FC = () => {
                 disabled={uploading}
                 startIcon={uploading ? <CircularProgress size={20} color="inherit" /> : <CloudUploadIcon />}
               >
-                {uploading ? '업로드 중...' : '파일 선택'}
+                {uploading ? t('systemSettings.uploading') : t('systemSettings.chooseFile')}
                 <input 
                   type="file" 
                   hidden 
@@ -1722,7 +1727,7 @@ const SystemSettings: React.FC = () => {
             <Box sx={{ textAlign: 'center', py: 3 }}>
               <StorageIcon sx={{ fontSize: 40, color: 'primary.main', mb: 2 }} />
               <Typography variant="body1" gutterBottom>
-                데이터베이스 백업을 시작하시겠습니까?
+                {t('systemSettings.confirmBackup')}
               </Typography>
               <Typography variant="body2" color="text.secondary" sx={{ lineHeight: 1.55 }}>
                 {t('systemSettings.backup.dialogBody')}
@@ -1732,7 +1737,7 @@ const SystemSettings: React.FC = () => {
         </DialogContent>
         <DialogActions>
           <Button onClick={() => setOpenDialog(false)} disabled={uploading || backingUp}>
-            취소
+            {t('systemSettings.cancel')}
           </Button>
           <Button 
             variant="contained" 
@@ -1740,7 +1745,7 @@ const SystemSettings: React.FC = () => {
             disabled={uploading || backingUp || (dialogType === 'logo' && !previewLogo)}
             startIcon={(uploading || backingUp) ? <CircularProgress size={20} color="inherit" /> : null}
           >
-            {uploading ? '업로드 중...' : backingUp ? '백업 중...' : dialogType === 'logo' ? '업로드' : '백업 시작'}
+            {uploading ? t('systemSettings.uploading') : backingUp ? t('systemSettings.backingUp') : dialogType === 'logo' ? t('systemSettings.upload') : t('systemSettings.startBackup')}
           </Button>
         </DialogActions>
       </Dialog>

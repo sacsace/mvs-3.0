@@ -10,7 +10,7 @@ import {
   PayslipDelivery,
   Approval,
 } from '../models';
-import { Op, Sequelize } from 'sequelize';
+import { Op, Sequelize, type Transaction } from 'sequelize';
 import sequelize from '../config/database';
 import fs from 'fs';
 import path from 'path';
@@ -20,6 +20,7 @@ import { pushNotification } from './notificationController';
 import SocketService from '../services/socketService';
 import ApprovalType, { DEFAULT_APPROVAL_TYPES } from '../models/ApprovalType';
 import { buildAndStorePayrollListExcelAttachment } from '../services/payrollApprovalExcel';
+import { calculateAdvanceInstallments, loadPayrollAdvances } from '../services/payrollAdvances';
 import {
   parsePayrollPeriod,
   normalizePayrollPeriodInput,
@@ -179,7 +180,8 @@ function requirePayrollCompanyScope(
 async function isPayrollPeriodLocked(
   tenantId: number,
   companyId: number,
-  payrollPeriod: string
+  payrollPeriod: string,
+  transaction?: Transaction
 ): Promise<boolean> {
   const norm = normalizePayrollPeriodInput(payrollPeriod);
   if (!norm) return false;
@@ -191,7 +193,8 @@ async function isPayrollPeriodLocked(
         { payroll_period: norm },
         { payroll_period: { [Op.like]: `${norm}-%` } }
       ]
-    }
+    },
+    transaction
   });
   return !!row;
 }
@@ -201,10 +204,11 @@ async function assertPayrollPeriodEditable(
   tenantId: number,
   companyId: number,
   payrollPeriod: string,
-  res: Response
+  res: Response,
+  transaction?: Transaction
 ): Promise<boolean> {
   if (req.user?.role === 'root') return true;
-  const locked = await isPayrollPeriodLocked(tenantId, companyId, payrollPeriod);
+  const locked = await isPayrollPeriodLocked(tenantId, companyId, payrollPeriod, transaction);
   if (locked) {
     res.status(403).json({
       success: false,
@@ -368,6 +372,12 @@ export const createPayroll = async (req: RequestWithUser, res: Response) => {
     }
     if (!(await assertPayrollPeriodEditable(req, tenant_id, company_id, period, res))) return;
 
+    if (picked.extra_fields && typeof picked.extra_fields === 'object' && !Array.isArray(picked.extra_fields)) {
+      const extras = { ...picked.extra_fields } as Record<string, unknown>;
+      delete extras.salary_advance_deduction;
+      delete extras.salary_advance_installments;
+      picked.extra_fields = extras;
+    }
     const payrollData = { ...picked, tenant_id, company_id, created_by: user_id, is_active: true };
 
     const payroll = await (Payroll as any).create(payrollData);
@@ -451,7 +461,13 @@ export const bulkGeneratePayrolls = async (req: RequestWithUser, res: Response) 
     }
 
     // 미확정 월 재생성: 기존 활성 급여는 soft-delete 후 새로 생성
-    const { created, deactivatedCount } = await sequelize.transaction(async (transaction) => {
+    const generated = await sequelize.transaction(async (transaction) => {
+      await sequelize.query('SELECT pg_advisory_xact_lock(:tenant_id, :company_id)', {
+        replacements: { tenant_id, company_id }, transaction,
+      });
+      if (await PayrollPeriodLock.findOne({
+        where: { tenant_id, company_id, ...sameMonthPayrollPeriodWhere(payroll_period) }, transaction,
+      })) return null;
       const [deactivated] = await (Payroll as any).update(
         { is_active: false },
         {
@@ -465,6 +481,7 @@ export const bulkGeneratePayrolls = async (req: RequestWithUser, res: Response) 
         }
       );
 
+      const advancePlans = await loadPayrollAdvances(tenant_id, company_id, payroll_period, transaction);
       const employees = await (User as any).findAll({
         where: { tenant_id, company_id, status: 'active' },
         attributes: [
@@ -612,6 +629,7 @@ export const bulkGeneratePayrolls = async (req: RequestWithUser, res: Response) 
           ? Math.max(0, bounds.daysInMonth - daysWorkedVal)
           : unpaidForNonDaily;
 
+        const advance = calculateAdvanceInstallments(advancePlans.get(emp.id) ?? [], stat.net_payable);
         const extra_fields = {
           emp_id: String((emp as any).employee_number || '').trim(),
           bank_account: bankAccount,
@@ -636,6 +654,10 @@ export const bulkGeneratePayrolls = async (req: RequestWithUser, res: Response) 
               }
             : {}),
           ...statExtra,
+          ...(advancePlans.has(emp.id) ? {
+            salary_advance_installments: advance.installments,
+            salary_advance_deduction: advance.amount
+          } : {}),
           account_cash: '',
           ...(isDaily ? { daily_wage: String(basic_salary) } : {}),
           salary_source: isDaily
@@ -676,9 +698,9 @@ export const bulkGeneratePayrolls = async (req: RequestWithUser, res: Response) 
             overtime_pay,
             bonus,
             allowances: 0,
-            deductions: 0,
+            deductions: advance.amount,
             gross_salary,
-            net_salary: stat.net_payable,
+            net_salary: Math.round((stat.net_payable - advance.amount) * 100) / 100,
             tax_amount: stat.tds,
             status: 'pending',
             created_by: user_id,
@@ -692,6 +714,10 @@ export const bulkGeneratePayrolls = async (req: RequestWithUser, res: Response) 
 
       return { created: createdCount, deactivatedCount: Number(deactivated) || 0 };
     });
+    if (!generated) {
+      return res.status(403).json({ success: false, message: '해당 급여 월은 확정되어 일괄 생성할 수 없습니다.' });
+    }
+    const { created, deactivatedCount } = generated;
 
     const syncNote =
       heresnow_sync.attempted && heresnow_sync.ok
@@ -853,37 +879,74 @@ export const updatePayroll = async (req: RequestWithUser, res: Response) => {
     if (!scope) return;
     const { tenant_id, company_id } = scope;
 
-    const payroll = await (Payroll as any).findOne({
-      where: { id, tenant_id, company_id, is_active: true }
+    const saved = await sequelize.transaction(async transaction => {
+      await sequelize.query('SELECT pg_advisory_xact_lock(:tenant_id, :company_id)', {
+        replacements: { tenant_id, company_id }, transaction,
+      });
+      const payroll = await Payroll.findOne({ where: { id, tenant_id, company_id, is_active: true }, transaction });
+      if (!payroll) {
+        res.status(404).json({ success: false, message: 'Payroll record not found.' });
+        return null;
+      }
+      const picked = pickPayrollBody(req.body as Record<string, unknown>);
+      const oldPeriod = normalizePayrollPeriodInput(String(payroll.payroll_period));
+      const newPeriod = picked.payroll_period === undefined
+        ? oldPeriod : normalizePayrollPeriodInput(String(picked.payroll_period));
+      if (!(await assertPayrollPeriodEditable(req, tenant_id, company_id, String(payroll.payroll_period), res, transaction))) return null;
+      if (newPeriod !== oldPeriod &&
+          !(await assertPayrollPeriodEditable(req, tenant_id, company_id, String(picked.payroll_period), res, transaction))) return null;
+
+      const oldExtras = payroll.extra_fields ?? {};
+      const oldAdvance = Number(oldExtras.salary_advance_deduction) || 0;
+      const editsAdvance = req.body?.salary_advance_amount !== undefined;
+      const nextAdvance = editsAdvance ? Number(req.body.salary_advance_amount) : oldAdvance;
+      if ((oldExtras.salary_advance_deduction !== undefined || editsAdvance) &&
+          (newPeriod !== oldPeriod || (picked.employee_id !== undefined && Number(picked.employee_id) !== payroll.employee_id))) {
+        res.status(400).json({ success: false, message: 'Cannot move a payroll entry with a salary advance to another employee or month.' });
+        return null;
+      }
+      const safeExtras = {
+        ...oldExtras,
+        ...(picked.extra_fields && typeof picked.extra_fields === 'object' && !Array.isArray(picked.extra_fields)
+          ? picked.extra_fields : {})
+      } as Record<string, unknown>;
+      for (const key of ['salary_advance_deduction', 'salary_advance_installments']) {
+        delete safeExtras[key];
+        if (oldExtras[key] !== undefined) safeExtras[key] = oldExtras[key];
+      }
+      if (editsAdvance) {
+        if (!oldPeriod || oldExtras.salary_advance_deduction === undefined ||
+            typeof req.body.salary_advance_amount !== 'number' || !Number.isFinite(nextAdvance) ||
+            nextAdvance < 0 || Math.abs(nextAdvance * 100 - Math.round(nextAdvance * 100)) > 1e-6) {
+          res.status(400).json({ success: false, message: '가불 차감액은 0 이상이고 소수점 둘째 자리까지 입력할 수 있습니다.' });
+          return null;
+        }
+        if (await PayrollPeriodLock.findOne({
+          where: { tenant_id, company_id, ...sameMonthPayrollPeriodWhere(oldPeriod) }, transaction,
+        })) {
+          res.status(409).json({ success: false, message: '확정된 월의 가불 차감액은 수정할 수 없습니다.' });
+          return null;
+        }
+        const plans = await loadPayrollAdvances(tenant_id, company_id, oldPeriod, transaction);
+        const availableNet = Number(payroll.net_salary) + oldAdvance;
+        const advance = calculateAdvanceInstallments(plans.get(payroll.employee_id) ?? [], availableNet, nextAdvance);
+        if (advance.amount !== nextAdvance) {
+          res.status(400).json({ success: false, message: '가불 차감액은 남은 가불 잔액과 차감 전 실수령액을 초과할 수 없습니다.' });
+          return null;
+        }
+        safeExtras.salary_advance_deduction = advance.amount;
+        safeExtras.salary_advance_installments = advance.installments;
+        picked.deductions = Math.round((Math.max(0, Number(payroll.deductions) - oldAdvance) + advance.amount) * 100) / 100;
+        picked.net_salary = Math.round((availableNet - advance.amount) * 100) / 100;
+      } else if (picked.deductions !== undefined && Number(picked.deductions) < oldAdvance) {
+        res.status(400).json({ success: false, message: 'Total deductions cannot be less than the salary advance deduction.' });
+        return null;
+      }
+      picked.extra_fields = safeExtras;
+      await payroll.update(picked, { transaction });
+      return payroll;
     });
-
-    if (!payroll) {
-      return res.status(404).json({ success: false, message: '급여 정보를 찾을 수 없습니다.' });
-    }
-
-    const picked = pickPayrollBody(req.body as Record<string, unknown>);
-    if (
-      picked.extra_fields &&
-      typeof picked.extra_fields === 'object' &&
-      !Array.isArray(picked.extra_fields)
-    ) {
-      picked.extra_fields = picked.extra_fields as Record<string, unknown>;
-    }
-
-    const oldPeriod = String(payroll.payroll_period);
-    const newPeriod =
-      picked.payroll_period !== undefined ? String(picked.payroll_period).trim() : oldPeriod;
-    if (!(await assertPayrollPeriodEditable(req, tenant_id, company_id, oldPeriod, res))) return;
-    if (
-      newPeriod !== oldPeriod &&
-      !(await assertPayrollPeriodEditable(req, tenant_id, company_id, newPeriod, res))
-    ) {
-      return;
-    }
-
-    await payroll.update(picked);
-
-    res.json({ success: true, data: payroll });
+    if (saved) res.json({ success: true, data: saved });
   } catch (error) {
     console.error('급여 수정 오류:', error);
     res.status(500).json({ success: false, message: '서버 오류가 발생했습니다.' });
@@ -898,21 +961,25 @@ export const deletePayroll = async (req: RequestWithUser, res: Response) => {
     if (!scope) return;
     const { tenant_id, company_id } = scope;
 
-    const payroll = await (Payroll as any).findOne({
-      where: { id, tenant_id, company_id }
+    const deleted = await sequelize.transaction(async transaction => {
+      await sequelize.query('SELECT pg_advisory_xact_lock(:tenant_id, :company_id)', {
+        replacements: { tenant_id, company_id }, transaction,
+      });
+      const payroll = await Payroll.findOne({ where: { id, tenant_id, company_id }, transaction });
+      if (!payroll) {
+        res.status(404).json({ success: false, message: '급여 정보를 찾을 수 없습니다.' });
+        return false;
+      }
+      if (!(await assertPayrollPeriodEditable(req, tenant_id, company_id, payroll.payroll_period, res, transaction))) return false;
+      if (Number(payroll.extra_fields?.salary_advance_deduction) > 0 &&
+          await isPayrollPeriodLocked(tenant_id, company_id, payroll.payroll_period, transaction)) {
+        res.status(409).json({ success: false, message: '확정된 가불 차감 기록이 있는 급여는 삭제할 수 없습니다.' });
+        return false;
+      }
+      await payroll.update({ is_active: false }, { transaction });
+      return true;
     });
-
-    if (!payroll) {
-      return res.status(404).json({ success: false, message: '급여 정보를 찾을 수 없습니다.' });
-    }
-
-    if (!(await assertPayrollPeriodEditable(req, tenant_id, company_id, String(payroll.payroll_period), res)))
-      return;
-
-    // 소프트 삭제: is_active를 false로 설정
-    await payroll.update({ is_active: false });
-
-    res.json({ success: true, message: '급여 정보가 비활성화되었습니다.' });
+    if (deleted) res.json({ success: true, message: '급여 정보가 비활성화되었습니다.' });
   } catch (error) {
     console.error('급여 삭제 오류:', error);
     res.status(500).json({ success: false, message: '서버 오류가 발생했습니다.' });
@@ -1355,10 +1422,53 @@ export const completePayrollPeriod = async (req: RequestWithUser, res: Response)
       }
     }
 
-    const [row, created] = await (PayrollPeriodLock as any).findOrCreate({
-      where: { tenant_id, company_id, payroll_period },
-      defaults: { locked_at: new Date(), locked_by: user_id }
+    const result = await sequelize.transaction(async transaction => {
+      await sequelize.query('SELECT pg_advisory_xact_lock(:tenant_id, :company_id)', {
+        replacements: { tenant_id, company_id }, transaction,
+      });
+      const where = { tenant_id, company_id, payroll_period };
+      const existing = await PayrollPeriodLock.findOne({
+        where: { tenant_id, company_id, ...sameMonthPayrollPeriodWhere(payroll_period) }, transaction,
+      });
+      if (existing) return { row: existing, created: false };
+
+      const payrolls = await Payroll.findAll({
+        where: { tenant_id, company_id, is_active: true, ...sameMonthPayrollPeriodWhere(payroll_period) },
+        order: [['id', 'ASC']],
+        transaction,
+      });
+      const advanceRows = payrolls.filter(payroll => Number(payroll.extra_fields?.salary_advance_deduction) > 0);
+      if (advanceRows.length) {
+        const plans = await loadPayrollAdvances(tenant_id, company_id, payroll_period, transaction);
+        const updates = [];
+        for (const payroll of advanceRows) {
+          const amount = Number(payroll.extra_fields?.salary_advance_deduction);
+          const employeePlans = plans.get(payroll.employee_id) ?? [];
+          const advance = calculateAdvanceInstallments(employeePlans, Number(payroll.net_salary) + amount, amount);
+          if (advance.amount !== amount) return null;
+          for (const installment of advance.installments) {
+            const plan = employeePlans.find(entry => entry.expense_id === installment.expense_id);
+            if (plan) plan.remaining = Math.round(installment.remaining * 100);
+          }
+          updates.push({ payroll, installments: advance.installments });
+        }
+        for (const { payroll, installments } of updates) {
+          await payroll.update({
+            extra_fields: { ...payroll.extra_fields, salary_advance_installments: installments },
+          }, { transaction });
+        }
+      }
+
+      const row = await PayrollPeriodLock.create({ ...where, locked_at: new Date(), locked_by: user_id }, { transaction });
+      return { row, created: true };
     });
+    if (!result) {
+      return res.status(409).json({
+        success: false,
+        message: '가불 잔액이 변경되었습니다. 급여 목록에서 가불 차감액을 조정한 후 다시 확정하세요.',
+      });
+    }
+    const { row, created } = result;
     res.json({
       success: true,
       message: created
@@ -1401,7 +1511,9 @@ const resolvePayrollNetSalary = (payroll: any, preferredNet?: number | null): nu
   const deductField = Number(payroll?.deductions) || 0;
   // deductions 컬럼이 총공제면 그대로, 선공제(advance)만이면 statutory에 가산
   const totalDed =
-    deductField >= statutory ? deductField : statutory + Math.max(0, deductField);
+    Number(extra.salary_advance_deduction) > 0
+      ? statutory + Math.max(0, deductField)
+      : deductField >= statutory ? deductField : statutory + Math.max(0, deductField);
   if (Number.isFinite(gross) && gross > 0) {
     const recomputed = Math.round(gross - totalDed);
     if (recomputed > 0) {

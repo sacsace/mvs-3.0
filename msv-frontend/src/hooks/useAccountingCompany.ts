@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useStore } from '../store';
+import { useReferenceDataStore } from '../store/referenceDataStore';
 import { shortCompanyName } from '../utils/companyDisplayName';
 
 export type AccountingCompany = { id: number; name: string };
@@ -8,6 +9,7 @@ export type AccountingCompany = { id: number; name: string };
 /** 멀티 테넌트 환경에서 회사별 장부·전표 스코프 */
 export const useAccountingCompany = () => {
   const { user } = useStore();
+  const companiesRevision = useReferenceDataStore((state) => state.companiesRevision);
   const [searchParams, setSearchParams] = useSearchParams();
   const canSelectCompany = user?.role === 'root' || user?.role === 'audit';
   const [companies, setCompanies] = useState<AccountingCompany[]>([]);
@@ -33,36 +35,18 @@ export const useAccountingCompany = () => {
     [effectiveCompanyId]
   );
 
-  const loadCompanies = useCallback(async () => {
-    try {
-      const { api } = await import('../services/api');
-      const response = await api.get('/companies');
-      if (response.data.success) {
-        setCompanies(response.data.data || []);
-      }
-    } catch (loadError) {
-    }
-  }, []);
-
-  const loadUserCompany = useCallback(async () => {
-    if (!user?.company_id) return;
-    try {
-      const { api } = await import('../services/api');
-      const response = await api.get(`/companies/${user.company_id}`);
-      if (response.data.success && response.data.data) {
-        setCompanies([response.data.data]);
-      }
-    } catch (loadError) {
-    }
-  }, [user?.company_id]);
-
   useEffect(() => {
-    if (canSelectCompany) {
-      loadCompanies();
-    } else {
-      loadUserCompany();
-    }
-  }, [canSelectCompany, loadCompanies, loadUserCompany]);
+    if (!canSelectCompany && !user?.company_id) return;
+    let cancelled = false;
+    const cache = useReferenceDataStore.getState();
+    const request = canSelectCompany
+      ? cache.fetchCompanies()
+      : cache.fetchCompanyById(Number(user?.company_id)).then((company) => company ? [company] : []);
+    void request.then((rows) => {
+      if (!cancelled) setCompanies(rows);
+    }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [canSelectCompany, companiesRevision, user?.company_id]);
 
   useEffect(() => {
     if (parsedUrlCompanyId && canSelectCompany) {

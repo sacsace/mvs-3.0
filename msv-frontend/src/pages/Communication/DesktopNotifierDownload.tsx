@@ -75,7 +75,7 @@ const DesktopNotifierDownload: React.FC = () => {
             />
             <Box>
               <Typography variant="subtitle1" sx={{ fontWeight: 700, lineHeight: 1.2 }}>
-                MVS Notifier v2.2
+                MVS Notifier v2.3
               </Typography>
               <Typography variant="body2" color="text.secondary">
                 {txt('트레이 Toast 알림 · 브라우저 자동 실행 없음', 'Tray toast only · no auto browser')}
@@ -85,8 +85,8 @@ const DesktopNotifierDownload: React.FC = () => {
 
           <Alert severity="info" sx={{ mb: 2, borderRadius: 0 }}>
             {txt(
-              'v2.2: 새 알림을 최대 5건까지 Windows 트레이/알림 센터에만 표시합니다. 브라우저를 자동으로 열지 않습니다. 아래 API 주소는 웹이 쓰는 백엔드 주소입니다(www 아님).',
-              'v2.2: Shows up to 5 new alerts in the Windows tray/Notification Center only — does not open the browser. The API URL below is the real backend (not www).'
+              'v2.3: 새 알림을 최대 5건까지 Windows 트레이/알림 센터에만 표시합니다. 브라우저를 자동으로 열지 않습니다. 아래 API 주소는 웹이 쓰는 백엔드 주소입니다(www 아님).',
+              'v2.3: Shows up to 5 new alerts in the Windows tray/Notification Center only — does not open the browser. The API URL below is the real backend (not www).'
             )}
           </Alert>
 

@@ -29,7 +29,7 @@ export function useNotificationFeed({
     if (!isPageVisible()) return;
     try {
       const response = await api.get('/notifications', {
-        params: { page: 1, limit: 20 },
+        params: { page: 1, limit: 100 },
       });
       if (response.data?.success) {
         const rows = Array.isArray(response.data.data) ? response.data.data : [];

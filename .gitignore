@@ -93,6 +93,7 @@ ehthumbs.db
 Thumbs.db
 
 # SSL certificates
+/localhost+1-key.pem
 ssl/*.pem
 ssl/*.crt
 ssl/*.key
@@ -106,6 +107,7 @@ ssl/*.pfx
 *.kubeconfig
 
 # Backup files
+/sql-queries/05-backup-restore/current-database-backup.sql
 *.backup
 *.bak
 

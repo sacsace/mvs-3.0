@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { userUiPreferencesService } from '../services/api';
 import { useNotificationStore } from '../store/notificationStore';
 import {
@@ -11,6 +12,7 @@ import {
  * 새 미읽음 알림을 Windows·브라우저 OS 알림으로 표시한다.
  */
 export function useBrowserDesktopNotifications(userId?: number) {
+  const navigate = useNavigate();
   const enabledRef = useRef(false);
   const primedRef = useRef(false);
   const seenIdsRef = useRef<Set<string>>(new Set());
@@ -74,7 +76,7 @@ export function useBrowserDesktopNotifications(userId?: number) {
           body: item.message || item.details || '',
           tag: item.id,
           href: item.href,
-        });
+        }, (href) => navigate(href));
       }
 
       // 메모리 상한
@@ -83,7 +85,7 @@ export function useBrowserDesktopNotifications(userId?: number) {
         seenIdsRef.current = new Set(keep);
       }
     });
-  }, [userId]);
+  }, [userId, navigate]);
 }
 
 /** 설정 화면에서 브라우저 알림을 켤 때 권한 요청 + 구독 훅에 반영 */

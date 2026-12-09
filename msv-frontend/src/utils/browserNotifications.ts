@@ -33,7 +33,10 @@ export async function ensureBrowserNotificationPermission(): Promise<boolean> {
  * OS/브라우저 알림 표시.
  * 탭이 포커스 중이면 생략(헤더 알림과 중복 방지). 숨김·다른 창일 때만 표시.
  */
-export function showBrowserDesktopNotification(payload: BrowserNotificationPayload): boolean {
+export function showBrowserDesktopNotification(
+  payload: BrowserNotificationPayload,
+  openInternalPath: (href: string) => void
+): boolean {
   if (!isBrowserNotificationSupported()) return false;
   if (Notification.permission !== 'granted') return false;
   if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
@@ -55,7 +58,7 @@ export function showBrowserDesktopNotification(payload: BrowserNotificationPaylo
       try {
         window.focus();
         if (payload.href && payload.href.startsWith('/') && !payload.href.startsWith('//')) {
-          window.location.assign(payload.href);
+          openInternalPath(payload.href);
         }
       } catch {
         /* ignore */

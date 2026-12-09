@@ -1,4 +1,5 @@
 import { api, getAuthTokenFromStorage } from '../client';
+import { APPEARANCE_CHANGED_EVENT } from '../../../utils/uiEvents';
 
 export const systemSettingsService = {
   // ?�스???�정 조회
@@ -10,6 +11,9 @@ export const systemSettingsService = {
   // ?�스???�정 ?�??
   saveSettings: async (settings: any) => {
     const response = await api.put('/system-settings', settings);
+    if (response.data?.success && response.data?.data?.appearance && typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent(APPEARANCE_CHANGED_EVENT, { detail: response.data.data.appearance.theme }));
+    }
     return response.data;
   },
 
@@ -75,7 +79,10 @@ export const heresnowIntegrationService = {
     const response = await api.post('/hr/attendances/heresnow/test', {}, heresnowRequestConfig);
     return response.data;
   },
-  updateSettings: async (payload: { enabled?: boolean; companyId?: string; externalCompanyId?: string; apiKey?: string }) => {
+  updateSettings: async (payload: {
+    enabled?: boolean; companyId?: string; externalCompanyId?: string; apiKey?: string;
+    secondaryAccount?: { companyId: string; apiKey?: string } | null;
+  }) => {
     const response = await api.put('/hr/attendances/heresnow/settings', payload, heresnowRequestConfig);
     return response.data;
   }

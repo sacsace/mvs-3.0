@@ -1,3 +1,4 @@
+import { dialogComponents } from '../theme/dialogComponents';
 import { createTheme, Theme, alpha } from '@mui/material/styles';
 
 // hex 색상을 RGB로 변환
@@ -421,6 +422,7 @@ export const createDynamicTheme = (appearanceSettings: {
     },
     spacing: 8,
     components: {
+      ...dialogComponents,
       MuiCssBaseline: {
         styleOverrides: {
           body: {

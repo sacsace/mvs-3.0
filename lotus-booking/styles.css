@@ -205,40 +205,14 @@ a {
   grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
 }
 
-.booking-form {
+.booking-contact {
   background: #ffffff;
   border-radius: 16px;
   padding: 24px;
   border: 1px solid #e5e7eb;
   display: grid;
   gap: 16px;
-}
-
-.booking-form label {
-  display: grid;
-  gap: 8px;
-  font-size: 14px;
-  color: #374151;
-}
-
-.booking-form input,
-.booking-form select,
-.booking-form textarea {
-  padding: 10px 12px;
-  border: 1px solid #d1d5db;
-  border-radius: 10px;
-  font-size: 14px;
-}
-
-.form-row {
-  display: grid;
-  gap: 12px;
-  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-}
-
-.form-note {
-  font-size: 12px;
-  color: #6b7280;
+  justify-items: start;
 }
 
 .contact-grid {

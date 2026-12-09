@@ -1,10 +1,9 @@
 /**
  * 인도 GST e-invoice — Invoice Registration Portal (IRP) 연동
  * 실제 과세는 GSP를 통해 NIC IRP로 전달되는 경우가 일반적입니다.
- * GST_IRP_MODE=live + GST_GSP_* 설정 시 HTTP POST, 그 외는 NIC 응답 형식 mock.
+ * GST_IRP_MODE=live and a configured GSP endpoint are required.
  */
 
-import crypto from 'crypto';
 import axios from 'axios';
 import { env } from '../config/env';
 
@@ -26,6 +25,7 @@ export interface GstItemLine {
   isService: 'Y' | 'N';
   hsnCode: string;
   quantity: number;
+  unit?: string;
   unitPrice: number;
   discount: number;
   taxableValue: number;
@@ -59,8 +59,6 @@ export interface GstEInvoiceNicPayload {
   };
 }
 
-const DEFAULT_HSN = '998311';
-
 export function gstinStateCode(gstin: string | null | undefined): string {
   if (!gstin || gstin.length < 2) return '96';
   return gstin.trim().slice(0, 2);
@@ -76,7 +74,7 @@ export function formatInvoiceDateDdMmYyyy(isoDate: string): string {
     const now = new Date();
     return `${String(now.getDate()).padStart(2, '0')}/${String(now.getMonth() + 1).padStart(2, '0')}/${now.getFullYear()}`;
   }
-  return `${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}/${d.getFullYear()}`;
+  return d.toISOString().slice(0, 10).split('-').reverse().join('/');
 }
 
 function extractPin6(address?: string | null): number | null {
@@ -118,13 +116,14 @@ export function buildNicEInvoicePayload(params: {
   invoiceNumber: string;
   invoiceDateIso: string;
   transactionType: GstTransactionType;
+  placeOfSupply?: string;
   items: GstItemLine[];
   totals: { subtotal: number; taxAmount: number; totalAmount: number };
 }): GstEInvoiceNicPayload {
   const { seller, buyer, invoiceNumber, invoiceDateIso, transactionType, items, totals } = params;
   const sellerSt = seller.stateCode;
-  const buyerSt = buyer.stateCode;
-  const intra = sellerSt === buyerSt;
+  const placeOfSupply = params.placeOfSupply ?? buyer.stateCode;
+  const intra = sellerSt === placeOfSupply;
 
   let sumIgst = 0;
   let sumCgst = 0;
@@ -144,6 +143,7 @@ export function buildNicEInvoicePayload(params: {
       IsServc: line.isService,
       HsnCd: line.hsnCode,
       Qty: line.quantity,
+      ...(line.unit ? { Unit: line.unit } : {}),
       UnitPrice: Number(line.unitPrice.toFixed(2)),
       TotAmt: Number((line.taxableValue + line.discount).toFixed(2)),
       Discount: Number(line.discount.toFixed(2)),
@@ -153,7 +153,8 @@ export function buildNicEInvoicePayload(params: {
       CgstAmt: intra ? Number(line.cgstAmount.toFixed(2)) : 0,
       SgstAmt: intra ? Number(line.sgstAmount.toFixed(2)) : 0,
       CesRt: 0,
-      CesAmt: Number(line.cessAmount.toFixed(2))
+      CesAmt: Number(line.cessAmount.toFixed(2)),
+      TotItemVal: Number((line.taxableValue + line.igstAmount + line.cgstAmount + line.sgstAmount + line.cessAmount).toFixed(2))
     };
   });
 
@@ -190,6 +191,7 @@ export function buildNicEInvoicePayload(params: {
     },
     BuyerDtls: {
       Gstin: buyer.gstin.toUpperCase(),
+      Pos: placeOfSupply,
       LglNm: buyer.legalName,
       TrdNm: buyer.tradeName || buyer.legalName,
       Addr1: buyer.address1,
@@ -227,16 +229,17 @@ export function linesFromInvoiceRows(params: {
     let cgst = 0;
     let sgst = 0;
     if (intraState) {
-      cgst = taxAmt / 2;
-      sgst = taxAmt / 2;
+      cgst = Math.round(taxAmt * 50) / 100;
+      sgst = Number((taxAmt - cgst).toFixed(2));
     } else {
       igst = taxAmt;
     }
+    const hsnCode = String(row.hsn_sac ?? '').trim();
     return {
       slNo: String(idx + 1),
       productDesc: String(row.description || row.item_name || 'Item'),
-      isService: 'N',
-      hsnCode: (row.hsn_sac && String(row.hsn_sac).trim()) || DEFAULT_HSN,
+      isService: hsnCode.startsWith('99') ? 'Y' : 'N',
+      hsnCode,
       quantity: qty,
       unitPrice,
       discount: 0,
@@ -258,33 +261,13 @@ export interface IrpSuccessResult {
   Status?: string;
 }
 
-function mockIrpSuccess(payload: GstEInvoiceNicPayload): IrpSuccessResult {
-  const hash = crypto.createHash('sha256').update(JSON.stringify(payload)).digest('hex');
-  const irn = hash; // 64 hex — 실제 IRN도 유사 길이
-  const ackNo = String(Math.floor(100000000000 + Math.random() * 900000000000));
-  const now = new Date();
-  const ackDt = `${now.getDate().toString().padStart(2, '0')}/${(now.getMonth() + 1).toString().padStart(2, '0')}/${now.getFullYear()} ${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}:${String(now.getSeconds()).padStart(2, '0')}`;
-  const signedQr = Buffer.from(
-    JSON.stringify({ Irn: irn, AckNo: ackNo, AckDt: ackDt, DocNo: payload.DocDtls.No }),
-    'utf8'
-  ).toString('base64');
-
-  return {
-    Irn: irn,
-    AckNo: ackNo,
-    AckDt: ackDt,
-    SignedQRCode: signedQr,
-    Status: 'ACT'
-  };
-}
-
 /**
  * GSP live 호출 — 엔드포인트/바디는 선택한 GSP에 맞게 조정 필요 (환경변수로 URL만 고정).
  */
 export async function submitPayloadToIrp(payload: GstEInvoiceNicPayload): Promise<IrpSuccessResult> {
-  const mode = (env.GST_IRP_MODE || 'mock').toLowerCase();
-  if (mode !== 'live' || !env.GST_GSP_BASE_URL) {
-    return mockIrpSuccess(payload);
+  const mode = env.GST_IRP_MODE.trim().toLowerCase();
+  if (mode !== 'live' || !env.GST_GSP_BASE_URL.trim()) {
+    throw new Error('실제 IRP 발급을 사용하려면 GST_IRP_MODE=live 및 GSP 연결 주소를 설정해야 합니다.');
   }
 
   const url = `${env.GST_GSP_BASE_URL.replace(/\/$/, '')}${env.GST_GSP_IRP_PATH || '/einvoice/generate'}`;
@@ -300,11 +283,12 @@ export async function submitPayloadToIrp(payload: GstEInvoiceNicPayload): Promis
       timeout: env.GST_GSP_TIMEOUT_MS || 60000
     });
     const body = data?.data ?? data;
-    if (!body?.Irn && !body?.irn) {
+    const irn = body?.Irn ?? body?.irn;
+    if (typeof irn !== 'string' || !/^[a-f0-9]{64}$/i.test(irn)) {
       throw new Error(body?.ErrorMessage || body?.message || 'IRP 응답에 IRN이 없습니다.');
     }
     return {
-      Irn: body.Irn || body.irn,
+      Irn: irn,
       AckNo: String(body.AckNo ?? body.ackNo ?? ''),
       AckDt: String(body.AckDt ?? body.ackDt ?? ''),
       SignedQRCode: String(body.SignedQRCode ?? body.signedQRCode ?? ''),

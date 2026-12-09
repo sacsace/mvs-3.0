@@ -83,7 +83,7 @@ import ArrowForwardIcon from '@mui/icons-material/ArrowForward';
 import UndoIcon from '@mui/icons-material/Undo';
 import RedoIcon from '@mui/icons-material/Redo';
 import { useStore } from '../../store';
-import { approvalService, api } from '../../services/api';
+import { approvalService, api, userService } from '../../services/api';
 import { filterActiveCompanyUsers, resolveHeaderCompanyInfo, useReferenceDataStore } from '../../store/referenceDataStore';
 import { useTranslation } from 'react-i18next';
 import { useTheme, alpha } from '@mui/material/styles';
@@ -281,7 +281,26 @@ const ElectronicApproval: React.FC = () => {
   const [success, setSuccess] = useState('');
   const [selectedDocument, setSelectedDocument] = useState<ApprovalDocument | null>(null);
   const [viewMode, setViewMode] = useState<'list' | 'create' | 'edit' | 'view' | 'received'>('list');
+  const [salaryApprovals, setSalaryApprovals] = useState<Array<{
+    id: number; employee_name: string; requester_name: string; created_at: string;
+    previous_salary: number | null; requested_salary: number | null;
+  }>>([]);
+  const [salaryDecisionPending, setSalaryDecisionPending] = useState(false);
   const [activeTab, setActiveTab] = useState(0); // 0: ?? ??, 1: ?? ??? ??, 2: ?? ?? ??
+  useEffect(() => {
+    setSalaryApprovals([]);
+    if (activeTab !== 0 || !user?.id) return;
+    let cancelled = false;
+    userService.listPendingSalaryChanges(true).then(response => {
+      if (!cancelled) setSalaryApprovals(response.success && Array.isArray(response.data) ? response.data : []);
+    }).catch(() => {
+      if (!cancelled) setError(i18n.language.startsWith('ko') ? '급여 변경 결재를 불러오지 못했습니다.' : 'Could not load salary approvals.');
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTab, user?.id, i18n.language]);
+
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
   const [typeFilter, setTypeFilter] = useState('');
@@ -2876,6 +2895,28 @@ const ElectronicApproval: React.FC = () => {
     );
   };
 
+  const salaryText = (ko: string, en: string) => i18n.language.startsWith('ko') ? ko : en;
+
+  const decideReceivedSalary = async (id: number, action: 'approve' | 'reject', reason?: string) => {
+    setSalaryDecisionPending(true);
+    try {
+      const response = await userService.decideSalaryChange(id, action, reason);
+      if (!response.success) throw new Error(response.message);
+      setSalaryApprovals(rows => rows.filter(row => row.id !== id));
+      setSuccess(action === 'approve'
+        ? salaryText('급여 변경을 승인했습니다.', 'Salary change approved.')
+        : salaryText('급여 변경을 반려했습니다.', 'Salary change rejected.'));
+    } catch (error: any) {
+      setError(error?.response?.data?.message || salaryText('급여 변경을 처리하지 못했습니다.', 'Could not process the salary change.'));
+    } finally {
+      setSalaryDecisionPending(false);
+    }
+  };
+
+  const formatSalaryChangeAmount = (amount: number | null) => amount == null
+    ? '-'
+    : amount.toLocaleString(i18n.language, { style: 'currency', currency: 'INR' });
+
   const isListView = viewMode === 'list' && activeTab !== 2 && activeTab !== 3;
   const isApproverLocked = Boolean(selectedDocument && selectedDocument.status !== 'draft');
   const lockedApproverLabel = (() => {
@@ -4502,6 +4543,53 @@ const ElectronicApproval: React.FC = () => {
       )}
 
       {/* */}
+      {isListView && activeTab === 0 && salaryApprovals.length > 0 && (
+        <Card elevation={0} sx={{ ...mvsBodyCardSx, mb: 2.5 }}>
+          <Typography variant="subtitle2" fontWeight={700} sx={{ px: 2, py: 1.5 }}>
+            {salaryText('급여 변경 결재', 'Salary change approvals')}
+          </Typography>
+          <TableContainer>
+            <Table size="small">
+              <TableHead sx={mvsTableHeadHighlightSx}>
+                <TableRow>
+                  <TableCell>{salaryText('대상 직원', 'Employee')}</TableCell>
+                  <TableCell>{salaryText('요청자', 'Requester')}</TableCell>
+                  <TableCell align="right">{salaryText('이전 급여', 'Previous salary')}</TableCell>
+                  <TableCell align="right">{salaryText('변경 급여', 'Requested salary')}</TableCell>
+                  <TableCell>{salaryText('요청일', 'Requested on')}</TableCell>
+                  <TableCell>{salaryText('작업', 'Actions')}</TableCell>
+                </TableRow>
+              </TableHead>
+              <TableBody>
+                {salaryApprovals.map(row => (
+                  <TableRow key={row.id}>
+                    <TableCell>{row.employee_name}</TableCell>
+                    <TableCell>{row.requester_name}</TableCell>
+                    <TableCell align="right">{formatSalaryChangeAmount(row.previous_salary)}</TableCell>
+                    <TableCell align="right">{formatSalaryChangeAmount(row.requested_salary)}</TableCell>
+                    <TableCell>{formatDateTime(row.created_at)}</TableCell>
+                    <TableCell>
+                      <Box sx={{ display: 'flex', gap: 0.5, flexWrap: 'wrap' }}>
+                        <Button size="small" disabled={salaryDecisionPending} onClick={() => showConfirm(
+                          salaryText('이 급여 변경을 승인하시겠습니까?', 'Approve this salary change?'),
+                          () => void decideReceivedSalary(row.id, 'approve'),
+                          { confirmText: salaryText('승인', 'Approve') }
+                        )}>{salaryText('승인', 'Approve')}</Button>
+                        <Button size="small" color="error" disabled={salaryDecisionPending} onClick={() => showPrompt(
+                          salaryText('반려 사유', 'Rejection reason'),
+                          reason => void decideReceivedSalary(row.id, 'reject', reason),
+                          { confirmText: salaryText('반려', 'Reject') }
+                        )}>{salaryText('반려', 'Reject')}</Button>
+                      </Box>
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </TableContainer>
+        </Card>
+      )}
+
       {isListView && (
         <Box sx={mvsBodyListZoneSx}>
           <TableContainer sx={{ ...mvsBodyListTableSx, ...mvsTableScrollSx }}>

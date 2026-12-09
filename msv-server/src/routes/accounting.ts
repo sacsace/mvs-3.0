@@ -1,4 +1,9 @@
 import { Router } from 'express';
+import { searchHsnSac } from '../controllers/hsnSacController';
+import {
+  addPettyCashExpense, createPettyCashReceiptUpload, downloadPettyCashReceipt,
+  getPettyCashLedger, getPettyCashReceiptUpload, getPettyCashSpendingReport, uploadPettyCashReceiptByToken,
+} from '../controllers/pettyCashController';
 import multer from 'multer';
 import path from 'path';
 import { ensureUploadSubdir } from '../utils/uploadPath';
@@ -17,9 +22,13 @@ import {
   updateProformaInvoiceStatus,
   createEInvoiceFromProforma,
   getEInvoices,
+  getEInvoiceDraftOptions,
+  getEInvoiceDraftNumber,
   createEInvoice,
   updateEInvoiceStatus,
   generateEInvoiceIrn,
+  downloadEInvoiceIrpDraft,
+  importEInvoiceIrpResult,
   createEWayBillFromEInvoice,
   getExpenseReports,
   getExpenseReportById,
@@ -50,6 +59,8 @@ import {
   deleteAsset,
   getAssetDepreciationSchedule,
   approveInvoice,
+  approveEInvoice,
+  rejectEInvoice,
   rejectInvoice,
 } from '../controllers/accountingController';
 import {
@@ -351,6 +362,11 @@ const eInvoiceDeletePerm = requireAdminRootOrMenuPermissionAnyOf(
 
 // 토큰으로 영수증 업로드 (인증 미들웨어 없음 - 휴대폰에서 QR 스캔 후 호출)
 router.post('/expenses/upload-receipt', receiptUpload.single('file'), uploadExpenseReceiptByToken);
+const pettyCashReceiptUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 5 * 1024 * 1024, files: 1, fields: 6, fieldSize: 2048 },
+});
+router.post('/petty-cash/receipt-upload', pettyCashReceiptUpload.single('receipt'), uploadPettyCashReceiptByToken);
 
 // 모든 라우트에 인증 미들웨어 적용
 router.use(authenticateToken);
@@ -449,6 +465,7 @@ router.post('/vouchers/:id/reject', restrictAuditToReadOnly, rejectVoucherEntry)
 
 // 인보이스 관련 라우트
 router.get('/invoices/next-number', regularInvoiceReadPerm, getNextInvoiceNumber);
+router.get('/invoices/hsn-sac', regularInvoiceReadPerm, searchHsnSac);
 router.get('/invoices', regularInvoiceReadPerm, getInvoices);
 router.get('/invoices/:id', regularInvoiceReadPerm, getInvoice);
 router.post('/invoices/:id/approve', regularInvoiceEditPerm, restrictAuditToReadOnly, approveInvoice);
@@ -551,6 +568,11 @@ router.post('/proforma-invoices/:id/create-e-invoice', eInvoiceCreatePerm, restr
 
 // E-Invoice 관련 라우트
 router.get('/e-invoices', eInvoiceReadPerm, getEInvoices);
+router.get('/e-invoices/draft-options', eInvoiceCreatePerm, getEInvoiceDraftOptions);
+router.get('/e-invoices/draft-number', eInvoiceCreatePerm, getEInvoiceDraftNumber);
+router.get('/e-invoices/hsn-sac', eInvoiceCreatePerm, searchHsnSac);
+router.post('/e-invoices/:id/approve', eInvoiceEditPerm, restrictAuditToReadOnly, approveEInvoice);
+router.post('/e-invoices/:id/reject', eInvoiceEditPerm, restrictAuditToReadOnly, rejectEInvoice);
 router.post(
   '/e-invoices',
   eInvoiceCreatePerm,
@@ -579,6 +601,8 @@ router.put(
   updateEInvoiceStatus
 );
 router.post('/e-invoices/:id/generate-irn', eInvoiceEditPerm, restrictAuditToReadOnly, generateEInvoiceIrn);
+router.get('/e-invoices/:id/irp-draft', eInvoiceReadPerm, downloadEInvoiceIrpDraft);
+router.post('/e-invoices/:id/irp-result', eInvoiceEditPerm, restrictAuditToReadOnly, importEInvoiceIrpResult);
 router.post('/e-invoices/:id/create-eway-bill', eInvoiceCreatePerm, restrictAuditToReadOnly, createEWayBillFromEInvoice);
 
 // E-Way Bill 관련 라우트
@@ -668,12 +692,22 @@ router.get('/stats', getAccountingStats);
 
 // 지출결의서 라우트
 router.get('/expenses', getExpenseReports);
+router.get('/petty-cash', getPettyCashLedger);
+router.get('/petty-cash/summary', getPettyCashSpendingReport);
+router.get('/petty-cash/:id/receipt', downloadPettyCashReceipt);
+router.post('/petty-cash/receipt-uploads', restrictAuditToReadOnly, createPettyCashReceiptUpload);
+router.get('/petty-cash/receipt-uploads/:id/status', getPettyCashReceiptUpload);
+router.post('/petty-cash', restrictAuditToReadOnly, pettyCashReceiptUpload.single('receipt'), validateBody({
+  amount: { type: 'number', required: true },
+  description: { type: 'string', maxLength: 500 },
+  spent_on: { type: 'string', required: true, pattern: datePattern },
+}), addPettyCashExpense);
 router.get('/expenses/:id', getExpenseReportById);
 router.post(
   '/expenses/:id/comments',
   restrictAuditToReadOnly,
   validateBody({
-    comment: { required: true, type: 'string', minLength: 1, maxLength: 2000 },
+    comment: { type: 'string', maxLength: 2000 },
     parentId: { required: false, type: 'number' },
     parent_id: { required: false, type: 'number' },
   }),

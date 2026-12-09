@@ -3,19 +3,76 @@
  * - CSV/TXT/JSON: direct read
  * - PDF: pdf-parse when available
  * - Images: OpenAI Vision when OPENAI_API_KEY is set
+ * - Supported images and scanned PDFs: optional Azure Document Intelligence
  * Never posts accounting data.
  */
 import fs from 'fs/promises';
 import path from 'path';
 import axios from 'axios';
+import { setTimeout as delay } from 'timers/promises';
 import { env } from '../config/env';
 
 export type ExtractedDocumentText = {
   text: string;
-  engine: 'text' | 'pdf-parse' | 'openai-vision' | 'none';
+  engine: 'text' | 'pdf-parse' | 'openai-vision' | 'azure-document-intelligence' | 'none';
   confidence: number;
   notes: string[];
 };
+
+async function extractWithAzure(absolutePath: string): Promise<ExtractedDocumentText | undefined> {
+  const endpoint = process.env.AZURE_DOCUMENT_INTELLIGENCE_ENDPOINT;
+  const key = process.env.AZURE_DOCUMENT_INTELLIGENCE_KEY;
+  if (!endpoint || !key) return undefined;
+
+  try {
+    const resource = new URL(endpoint);
+    if (resource.protocol !== 'https:' || resource.username || resource.password) {
+      throw new Error('Invalid Azure endpoint');
+    }
+    const analyzeUrl = new URL(
+      '/documentintelligence/documentModels/prebuilt-invoice:analyze?api-version=2024-11-30',
+      resource
+    );
+    const headers = { 'Ocp-Apim-Subscription-Key': key };
+    const client = axios.create({ timeout: 5000, maxRedirects: 0, headers });
+    const submitted = await client.post(analyzeUrl.href, await fs.readFile(absolutePath), {
+      headers: { 'Content-Type': 'application/octet-stream' },
+    });
+    const operationLocation = submitted.headers['operation-location'];
+    if (typeof operationLocation !== 'string' || !operationLocation) {
+      throw new Error('Missing Azure operation location');
+    }
+    const operationUrl = new URL(operationLocation, resource);
+    if (operationUrl.origin !== resource.origin) throw new Error('Invalid Azure operation location');
+
+    const deadline = Date.now() + 30_000;
+    while (Date.now() < deadline) {
+      await delay(1000);
+      const { data } = await client.get(operationUrl.href);
+      if (data.status === 'succeeded') {
+        const text = String(data.analyzeResult?.content || '').trim();
+        if (text) {
+          return {
+            text,
+            engine: 'azure-document-intelligence',
+            confidence: text.length > 40 ? 0.85 : 0.6,
+            notes: ['Azure Document Intelligence extracted invoice text'],
+          };
+        }
+        break;
+      }
+      if (data.status !== 'running' && data.status !== 'notStarted') break;
+    }
+  } catch {
+    // Keep document contents and provider credentials out of error messages.
+  }
+  return {
+    text: '',
+    engine: 'none',
+    confidence: 0,
+    notes: ['Azure Document Intelligence did not return invoice text'],
+  };
+}
 
 const isPdf = (mime?: string, ext?: string) =>
   String(mime || '').includes('pdf') || ext === '.pdf';
@@ -203,10 +260,20 @@ export async function extractTextFromDocument(
   }
 
   if (isPdf(mimetype, ext)) {
-    return extractPdfText(absolutePath);
+    const pdf = await extractPdfText(absolutePath);
+    if (pdf.text.length > 40) return pdf;
+    const azure = await extractWithAzure(absolutePath);
+    if (azure?.text) return azure;
+    return azure ? { ...pdf, notes: [...pdf.notes, ...azure.notes] } : pdf;
   }
 
   if (isImage(mimetype, ext)) {
+    const azureMime = /^image\/(jpeg|png|tiff?)$/i.test(mimetype || '');
+    const azureExtension = /^\.(jpe?g|png|tiff?)$/.test(ext);
+    if (azureMime || azureExtension) {
+      const azure = await extractWithAzure(absolutePath);
+      if (azure) return azure;
+    }
     return extractImageWithOpenAI(absolutePath, mimetype);
   }
 

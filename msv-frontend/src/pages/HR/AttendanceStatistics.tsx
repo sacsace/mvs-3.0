@@ -485,6 +485,8 @@ const AttendanceStatistics: React.FC = () => {
   const [heresnowSettingsLoading, setHeresnowSettingsLoading] = useState(false);
   const [heresnowCompanyId, setHeresnowCompanyId] = useState('');
   const [heresnowApiKey, setHeresnowApiKey] = useState('');
+  const [secondaryCompanyId, setSecondaryCompanyId] = useState('');
+  const [secondaryApiKey, setSecondaryApiKey] = useState('');
   const [heresnowMessage, setHeresnowMessage] = useState<string | null>(null);
   const [heresnowError, setHeresnowError] = useState<string | null>(null);
   const [page, setPage] = useState(1);
@@ -657,6 +659,7 @@ const AttendanceStatistics: React.FC = () => {
         setHeresnowStatus(res.data);
         const companyId = String(res.data?.companyId || res.data?.externalCompanyId || '');
         setHeresnowCompanyId(companyId);
+        setSecondaryCompanyId(String(res.data?.secondaryAccount?.companyId || ''));
       })
       .catch(() => {
         if (!cancelled) setHeresnowStatus(null);
@@ -694,25 +697,32 @@ const AttendanceStatistics: React.FC = () => {
     return trimmed.toLowerCase();
   };
 
-  const persistHeresnowSettingsIfNeeded = async () => {
+  const persistHeresnowSettingsIfNeeded = async (force = false) => {
     if (!canManageHeresnow) return true;
     const companyId = normalizeHeresnowCompanyIdInput(heresnowCompanyId);
     const apiKey = heresnowApiKey.trim();
     const savedId = normalizeHeresnowCompanyIdInput(
       String(heresnowStatus?.companyId || heresnowStatus?.externalCompanyId || '')
     );
-    const needsSave =
-      (companyId && companyId !== savedId) || Boolean(apiKey);
+    const secondId = normalizeHeresnowCompanyIdInput(secondaryCompanyId);
+    const secondKey = secondaryApiKey.trim();
+    const savedSecondId = String(heresnowStatus?.secondaryAccount?.companyId || '');
+    const secondaryChanged = secondId !== savedSecondId || Boolean(secondKey);
+    const needsSave = force || (companyId && companyId !== savedId) || Boolean(apiKey) || secondaryChanged;
     if (!needsSave) {
       if (companyId && companyId !== heresnowCompanyId) setHeresnowCompanyId(companyId);
       return true;
     }
-    const payload: { companyId?: string; externalCompanyId?: string; apiKey?: string } = {};
+    const payload: Parameters<typeof heresnowIntegrationService.updateSettings>[0] = {};
     if (companyId) {
       payload.companyId = companyId;
       payload.externalCompanyId = companyId;
     }
     if (apiKey) payload.apiKey = apiKey;
+    if (secondaryChanged) {
+      payload.secondaryAccount = !secondId && !secondKey
+        ? null : { companyId: secondId, ...(secondKey ? { apiKey: secondKey } : {}) };
+    }
     const res = await heresnowIntegrationService.updateSettings(payload);
     if (!res.success) {
       setHeresnowError(res.message || t('attendanceManagement.heresnowSyncFailed'));
@@ -725,6 +735,8 @@ const AttendanceStatistics: React.FC = () => {
       )
     );
     setHeresnowApiKey('');
+    setSecondaryCompanyId(String(res.data?.secondaryAccount?.companyId || ''));
+    setSecondaryApiKey('');
     return true;
   };
 
@@ -734,23 +746,8 @@ const AttendanceStatistics: React.FC = () => {
     setHeresnowError(null);
     setHeresnowMessage(null);
     try {
-      const payload: { companyId?: string; externalCompanyId?: string; apiKey?: string } = {};
-      const companyId = normalizeHeresnowCompanyIdInput(heresnowCompanyId);
-      if (companyId) payload.companyId = companyId;
-      if (companyId) payload.externalCompanyId = companyId;
-      if (heresnowApiKey.trim()) payload.apiKey = heresnowApiKey.trim();
-      const res = await heresnowIntegrationService.updateSettings(payload);
-      if (res.success) {
-        setHeresnowStatus(res.data);
-        setHeresnowCompanyId(
-          normalizeHeresnowCompanyIdInput(
-            String(res.data?.companyId || res.data?.externalCompanyId || companyId || '')
-          )
-        );
-        setHeresnowApiKey('');
+      if (await persistHeresnowSettingsIfNeeded(true)) {
         setHeresnowMessage(t('attendanceManagement.heresnowSettingsSaved'));
-      } else {
-        setHeresnowError(res.message || t('attendanceManagement.heresnowSyncFailed'));
       }
     } catch (e: any) {
       setHeresnowError(e?.response?.data?.message || t('attendanceManagement.heresnowSyncFailed'));
@@ -778,7 +775,10 @@ const AttendanceStatistics: React.FC = () => {
         setHeresnowError(res.message || t('attendanceManagement.heresnowTestFailed'));
       }
     } catch (e: any) {
-      setHeresnowError(e?.response?.data?.message || t('attendanceManagement.heresnowTestFailed'));
+      const data = e?.response?.data;
+      const message = data?.message || t('attendanceManagement.heresnowTestFailed');
+      setHeresnowError(data?.accountNumber
+        ? t('attendanceManagement.heresnowAccountError', { number: data.accountNumber, message }) : message);
     } finally {
       setHeresnowTestLoading(false);
     }
@@ -799,15 +799,14 @@ const AttendanceStatistics: React.FC = () => {
       if (res.success) {
         const total = Number(res?.data?.total || 0);
         const applied = Number(res?.data?.applied || 0);
-        const debug = res?.data?.debug;
-        const noStatusAccepted = Number(debug?.fetch?.NO_STATUS?.acceptedRows || 0);
-        const pendingAccepted = Number(debug?.fetch?.PENDING?.acceptedRows || 0);
-        const deliveredAccepted = Number(debug?.fetch?.DELIVERED?.acceptedRows || 0);
-        const debugSuffix = ` (NO_STATUS=${noStatusAccepted}, PENDING=${pendingAccepted}, DELIVERED=${deliveredAccepted}, total=${total}, applied=${applied})`;
+        const accountTotals = res.data?.accountTotals as Array<{ accountNumber: number; total: number }> | undefined;
+        const accountSummary = accountTotals && accountTotals.length > 1
+          ? ` (${accountTotals.map(account => t('attendanceManagement.heresnowAccountTotal', account)).join(' · ')})`
+          : '';
         setHeresnowMessage(
           total > 0
-            ? `${t('attendanceManagement.heresnowSyncResult', { total, applied })}${debugSuffix}`
-            : `${t('attendanceManagement.heresnowSyncNoData')}${debugSuffix}`
+            ? `${t('attendanceManagement.heresnowSyncResult', { total, applied })}${accountSummary}`
+            : `${t('attendanceManagement.heresnowSyncNoData')}${accountSummary}`
         );
         const statusRes = await heresnowIntegrationService.getStatus();
         if (statusRes.success) setHeresnowStatus(statusRes.data);
@@ -816,7 +815,10 @@ const AttendanceStatistics: React.FC = () => {
         setHeresnowError(res.message || t('attendanceManagement.heresnowSyncFailed'));
       }
     } catch (e: any) {
-      setHeresnowError(e?.response?.data?.message || t('attendanceManagement.heresnowSyncFailed'));
+      const data = e?.response?.data;
+      const message = data?.message || t('attendanceManagement.heresnowSyncFailed');
+      setHeresnowError(data?.accountNumber
+        ? t('attendanceManagement.heresnowAccountError', { number: data.accountNumber, message }) : message);
     } finally {
       setHeresnowSyncLoading(false);
     }
@@ -1167,18 +1169,33 @@ const AttendanceStatistics: React.FC = () => {
                 <TextField
                   size="small"
                   label={t('attendanceManagement.heresnowApiKeyLabel')}
-                  placeholder={t('attendanceManagement.heresnowApiKeyPlaceholder')}
-                  type="text"
-                  inputProps={{ autoComplete: 'off' }}
-                  value={heresnowApiKey || String(heresnowStatus?.apiKeyMasked || '')}
-                  onFocus={() => {
-                    if (!heresnowApiKey && heresnowStatus?.apiKeyMasked) {
-                      setHeresnowApiKey('');
-                    }
-                  }}
+                  placeholder={t(heresnowStatus?.apiConfigured ? 'attendanceManagement.heresnowKeySaved' : 'attendanceManagement.heresnowApiKeyPlaceholder')}
+                  type="password"
+                  inputProps={{ autoComplete: 'new-password' }}
+                  value={heresnowApiKey}
                   onChange={(e) => setHeresnowApiKey(e.target.value)}
                   {...mvsOutlinedLabelProps}
                   sx={{ ...attendanceFilterFieldSx, minWidth: 0 }}
+                />
+                <TextField
+                  size="small"
+                  label={t('attendanceManagement.heresnowSecondaryCompanyId')}
+                  value={secondaryCompanyId}
+                  onChange={event => setSecondaryCompanyId(event.target.value)}
+                  helperText={t('attendanceManagement.heresnowSecondaryHint')}
+                  {...mvsOutlinedLabelProps}
+                  sx={{ ...attendanceFilterFieldSx, minWidth: 0, gridColumn: { lg: 1 } }}
+                />
+                <TextField
+                  size="small"
+                  label={t('attendanceManagement.heresnowSecondaryApiKey')}
+                  placeholder={t(heresnowStatus?.secondaryAccount?.apiConfigured ? 'attendanceManagement.heresnowKeySaved' : 'attendanceManagement.heresnowApiKeyPlaceholder')}
+                  type="password"
+                  inputProps={{ autoComplete: 'new-password' }}
+                  value={secondaryApiKey}
+                  onChange={event => setSecondaryApiKey(event.target.value)}
+                  {...mvsOutlinedLabelProps}
+                  sx={{ ...attendanceFilterFieldSx, minWidth: 0, gridColumn: { lg: 2 } }}
                 />
                 <Button
                   variant="contained"

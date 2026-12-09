@@ -1,19 +1,17 @@
 import React, { useEffect, useState } from 'react';
-import { BrowserRouter as Router, Routes, Route, Navigate, Outlet } from 'react-router-dom';
+import { BrowserRouter as Router, Routes, Route, Navigate, Outlet, useNavigate } from 'react-router-dom';
 import { ThemeProvider } from '@mui/material/styles';
-import { CssBaseline } from '@mui/material';
+import { CssBaseline, GlobalStyles } from '@mui/material';
 import PhotoPreviewProvider from './components/Common/PhotoPreviewProvider';
 import { useTranslation } from 'react-i18next';
 import { theme as defaultTheme } from './theme';
 import { createDynamicTheme } from './utils/themeUtils';
 import { systemSettingsService } from './services/api';
 import { useStore } from './store';
+import { APPEARANCE_CHANGED_EVENT, SESSION_EXPIRED_EVENT } from './utils/uiEvents';
 import { useErrorStore } from './store/errorStore';
-import AppLayout from './components/Layout/AppLayout';
+import DeferredAppLayout from './components/Layout/DeferredAppLayout';
 import Login from './pages/Auth/Login';
-import TermsOfService from './pages/Legal/TermsOfService';
-import PrivacyPolicy from './pages/Legal/PrivacyPolicy';
-import CustomerCenter from './pages/Legal/CustomerCenter';
 import LegalRouteGate from './pages/Legal/LegalRouteGate';
 import ProtectedRoute from './components/Auth/ProtectedRoute';
 import SectionFirstAllowedRedirect from './components/Auth/SectionFirstAllowedRedirect';
@@ -26,6 +24,10 @@ import ScrollPreserveBridge from './components/Common/ScrollPreserveBridge';
 import UnderDevelopment from './components/Common/UnderDevelopment';
 import ComingSoon from './components/Common/ComingSoon';
 import { lazyRoute } from './components/Common/LazyPage';
+
+const TermsOfService = lazyRoute('/legal/terms', () => import('./pages/Legal/TermsOfService'));
+const PrivacyPolicy = lazyRoute('/legal/privacy', () => import('./pages/Legal/PrivacyPolicy'));
+const CustomerCenter = lazyRoute('/legal/support', () => import('./pages/Legal/CustomerCenter'));
 
 // 무거운 페이지는 방문 시에만 로드. 메뉴에 올리면 그 화면만 미리 받는다.
 const Dashboard = lazyRoute('/dashboard', () => import('./pages/Dashboard/Dashboard'));
@@ -83,7 +85,6 @@ const WorkReport = lazyRoute('/work/reports', () => import('./pages/Work/WorkRep
 const FrontDesk = lazyRoute('/hotel/front-desk', () => import('./pages/Hotel/FrontDesk'));
 const ReservationStatus = lazyRoute('/hotel/reservations', () => import('./pages/Hotel/ReservationStatus'));
 const RoomTypeManagement = lazyRoute('/hotel/room-types', () => import('./pages/Hotel/RoomTypeManagement'));
-const EInvoiceCreate = lazyRoute('/accounting/e-invoice/create', () => import('./pages/Invoice/EInvoiceCreate'));
 const ExpenseApproval = lazyRoute('/accounting/expense', () => import('./pages/Accounting/ExpenseApproval'));
 const ExpenseTransferLog = lazyRoute('/accounting/expense/transfer-log/:id', () => import('./pages/Accounting/ExpenseTransferLog'));
 const AssetManagement = lazyRoute('/accounting/assets', () => import('./pages/Accounting/AssetManagement'));
@@ -136,7 +137,7 @@ const Chat = () => (
 );
 
 function App() {
-  const { user } = useStore();
+  const userId = useStore((state) => state.user?.id);
   const { removeOldErrors } = useErrorStore();
   const [currentTheme, setCurrentTheme] = useState(defaultTheme);
 
@@ -151,49 +152,60 @@ function App() {
 
   // 시스템 설정의 라이트/다크 모드만 적용
   useEffect(() => {
-    const loadThemeMode = async () => {
-      if (!user) {
-        setCurrentTheme(defaultTheme);
-        return;
-      }
-
-      try {
-        const response = await systemSettingsService.getSettings();
-        const savedTheme = String(response?.data?.appearance?.theme || 'light');
-        const normalizedTheme = savedTheme === 'ocean' ? 'forest' : savedTheme;
-        const mode = ['light', 'dark', 'forest', 'sunset', 'lavender', 'graphite'].includes(normalizedTheme)
-          ? (normalizedTheme as 'light' | 'dark' | 'forest' | 'sunset' | 'lavender' | 'graphite')
-          : 'light';
-        if (typeof document !== 'undefined') {
-          document.documentElement.setAttribute('data-app-theme', mode);
-        }
-        setCurrentTheme(
-          createDynamicTheme({
-            theme: mode
-          })
-        );
-      } catch (error) {
-        if (typeof document !== 'undefined') {
-          document.documentElement.setAttribute('data-app-theme', 'light');
-        }
-        setCurrentTheme(defaultTheme);
-      }
+    const applyTheme = (savedTheme: unknown) => {
+      const normalizedTheme = savedTheme === 'ocean' ? 'forest' : String(savedTheme ?? 'light');
+      const mode = ['light', 'dark', 'forest', 'sunset', 'lavender', 'graphite'].includes(normalizedTheme)
+        ? (normalizedTheme as 'light' | 'dark' | 'forest' | 'sunset' | 'lavender' | 'graphite')
+        : 'light';
+      document.documentElement.setAttribute('data-app-theme', mode);
+      setCurrentTheme(createDynamicTheme({ theme: mode }));
     };
 
-    loadThemeMode();
-  }, [user]);
+    if (!userId) {
+      document.documentElement.setAttribute('data-app-theme', 'light');
+      setCurrentTheme(defaultTheme);
+      return;
+    }
+
+    let ignoreInitialSettings = false;
+    const onAppearanceChanged = (event: Event) => {
+      ignoreInitialSettings = true;
+      applyTheme((event as CustomEvent<unknown>).detail);
+    };
+    window.addEventListener(APPEARANCE_CHANGED_EVENT, onAppearanceChanged);
+    void systemSettingsService.getSettings().then((response) => {
+      if (!ignoreInitialSettings) applyTheme(response?.data?.appearance?.theme);
+    }).catch(() => {
+      if (!ignoreInitialSettings) applyTheme('light');
+    });
+    return () => {
+      ignoreInitialSettings = true;
+      window.removeEventListener(APPEARANCE_CHANGED_EVENT, onAppearanceChanged);
+    };
+  }, [userId]);
 
   return (
     <ThemeProvider theme={currentTheme}>
       <CssBaseline />
+      <GlobalStyles styles={(theme) => ({
+        '.MuiOutlinedInput-root.MuiInputBase-root:has(.MuiOutlinedInput-input:is(input, textarea)):not(.Mui-error):not(.Mui-disabled) > .MuiOutlinedInput-notchedOutline': {
+          borderColor: theme.palette.mode === 'dark' ? theme.palette.text.primary : '#000',
+        },
+        '.MuiInputLabel-root.MuiInputLabel-outlined.MuiInputLabel-shrink': {
+          backgroundColor: theme.palette.mode === 'dark' ? theme.palette.background.paper : '#FFF',
+          paddingInline: theme.spacing(0.5),
+          marginInlineStart: theme.spacing(-0.5),
+        },
+      })} />
       <InputProperCaseListener />
       <PhotoPreviewProvider>
       <ErrorBoundary>
-        <ErrorDialog />
         <NotificationSnackbar />
         <AppInstallBanner />
         <ScrollPreserveBridge />
         <Router>
+          <SessionExpiryHandler />
+          <ErrorDialog />
           <Routes>
           {/* 인증 관련 라우트 */}
           <Route path="/login" element={<Login />} />
@@ -205,7 +217,7 @@ function App() {
           {/* 메인 애플리케이션 라우트 (인증 필요) */}
           <Route path="/" element={
             <ProtectedRoute>
-              <AppLayout><Outlet /></AppLayout>
+              <DeferredAppLayout><Outlet /></DeferredAppLayout>
             </ProtectedRoute>
           }>
                   {/* 대시보드 */}
@@ -352,7 +364,7 @@ function App() {
             <Route path="accounting/quotation" element={<QuotationManagement />} />
             <Route path="accounting/proforma" element={<ProformaInvoiceManagement />} />
             <Route path="accounting/e-invoice" element={<EInvoiceManagement />} />
-            <Route path="accounting/e-invoice/create" element={<EInvoiceCreate />} />
+            <Route path="accounting/e-invoice/create" element={<Navigate to="/accounting/e-invoice?create=1" replace />} />
             <Route path="accounting/invoice" element={<RegularInvoice />} />
             <Route path="accounting/expense" element={<ExpenseApproval />} />
             <Route path="accounting/expense/transfer-log/:id" element={<ExpenseTransferLog />} />
@@ -450,6 +462,19 @@ function App() {
       </PhotoPreviewProvider>
     </ThemeProvider>
   );
+}
+
+function SessionExpiryHandler() {
+  const navigate = useNavigate();
+  useEffect(() => {
+    const onExpired = () => {
+      useStore.getState().logout();
+      if (!['/login', '/'].includes(window.location.pathname)) navigate('/login', { replace: true });
+    };
+    window.addEventListener(SESSION_EXPIRED_EVENT, onExpired);
+    return () => window.removeEventListener(SESSION_EXPIRED_EVENT, onExpired);
+  }, [navigate]);
+  return null;
 }
 
 export default App;

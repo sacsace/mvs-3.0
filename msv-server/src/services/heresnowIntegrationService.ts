@@ -1,5 +1,6 @@
 import { Attendance, Company, User } from '../models';
-import { Op } from 'sequelize';
+import { Op, type Transaction } from 'sequelize';
+import sequelize from '../config/database';
 
 const TIME_ZONE = 'Asia/Kolkata';
 
@@ -48,6 +49,7 @@ export type HeresnowCompanySettings = {
   companyId?: string;
   externalCompanyId?: string;
   apiKey?: string;
+  secondaryAccount?: { companyId: string; apiKey: string } | null;
   unregisteredUsers?: Array<{
     email?: string;
     name?: string;
@@ -498,6 +500,8 @@ export const getHeresnowSettings = (company: Company): HeresnowCompanySettings =
       ? normalizeHeresnowCompanyId(String(heresnow.externalCompanyId))
       : String(company.id),
     apiKey: apiKey || undefined,
+    secondaryAccount: heresnow.secondaryAccount?.companyId && heresnow.secondaryAccount?.apiKey
+      ? heresnow.secondaryAccount : null,
     unregisteredUsers: Array.isArray(heresnow.unregisteredUsers) ? heresnow.unregisteredUsers : [],
     unregisteredAttendanceRecords: Array.isArray(heresnow.unregisteredAttendanceRecords) ? heresnow.unregisteredAttendanceRecords : [],
     lastSyncAt: heresnow.lastSyncAt ?? null,
@@ -624,7 +628,8 @@ async function upsertAttendanceRecord(
     checkOut?: Date | null;
     status?: string;
     noteTag?: string;
-  }
+  },
+  transaction?: Transaction
 ) {
   const date = input.date.slice(0, 10);
   const attendance = await Attendance.findOne({
@@ -633,7 +638,8 @@ async function upsertAttendanceRecord(
       date,
       tenant_id: company.tenant_id,
       company_id: company.id
-    }
+    },
+    transaction
   });
 
   const checkIn = input.checkIn ?? (attendance?.check_in ? new Date(attendance.check_in) : null);
@@ -665,7 +671,7 @@ async function upsertAttendanceRecord(
     attendance.work_hours = workHours ?? attendance.work_hours;
     attendance.status = status;
     attendance.notes = attendance.notes ? `${attendance.notes}\n${notes}` : notes;
-    await attendance.save();
+    await attendance.save({ transaction });
     return attendance;
   }
 
@@ -682,10 +688,10 @@ async function upsertAttendanceRecord(
     status,
     notes,
     ...( { is_active: true } as any )
-  });
+  }, { transaction });
 }
 
-export async function applyHeresnowRecord(company: Company, record: HeresnowAttendanceRecord) {
+export async function applyHeresnowRecord(company: Company, record: HeresnowAttendanceRecord, transaction?: Transaction) {
   const employeeExternalId = getEmployeeExternalId(record);
   const employeeEmail = getEmployeeEmail(record);
   if (!employeeExternalId && !employeeEmail) {
@@ -718,7 +724,7 @@ export async function applyHeresnowRecord(company: Company, record: HeresnowAtte
       checkOut: explicitCheckOut,
       status: record.status,
       noteTag: 'record'
-    });
+    }, transaction);
   }
 
   if (eventType === 'check_in' && occurredAt) {
@@ -727,7 +733,7 @@ export async function applyHeresnowRecord(company: Company, record: HeresnowAtte
       checkIn: occurredAt,
       status: record.status,
       noteTag: record.id || record.eventId || 'check_in'
-    });
+    }, transaction);
   }
 
   if (eventType === 'check_out' && occurredAt) {
@@ -736,7 +742,7 @@ export async function applyHeresnowRecord(company: Company, record: HeresnowAtte
       checkOut: occurredAt,
       status: record.status,
       noteTag: record.id || record.eventId || 'check_out'
-    });
+    }, transaction);
   }
 
   throw new Error('UNSUPPORTED_EVENT');
@@ -800,25 +806,33 @@ export async function processHeresnowDispatch(body: any) {
   return { companyId: company.id, applied, total: events.length, results };
 }
 
-export async function pullHeresnowAttendance(company: Company, options?: { since?: string; dryRun?: boolean }) {
+function getPullAccounts(company: Company) {
   const hn = getHeresnowSettings(company);
-  if (!hn.enabled) {
-    throw new Error('INTEGRATION_DISABLED');
-  }
+  if (!hn.enabled) throw new Error('INTEGRATION_DISABLED');
+  const companyId = hn.companyId || String(company.id);
+  const primary = {
+    companyId, externalCompanyId: hn.externalCompanyId || companyId,
+    apiKey: hn.apiKey || process.env.MVS_INTEGRATION_API_KEY || process.env.HERESNOW_INTEGRATION_API_KEY,
+  };
+  return hn.secondaryAccount
+    ? [primary, { ...hn.secondaryAccount, externalCompanyId: hn.secondaryAccount.companyId }]
+    : [primary];
+}
 
-  const apiKey =
-    (typeof hn.apiKey === 'string' && hn.apiKey.trim())
-    || process.env.MVS_INTEGRATION_API_KEY
-    || process.env.HERESNOW_INTEGRATION_API_KEY;
+type PullAccount = ReturnType<typeof getPullAccounts>[number];
+
+async function fetchAttendanceForAccount(
+  account: PullAccount,
+  options?: { since?: string },
+  requireComplete = false
+) {
+  const { apiKey, companyId, externalCompanyId } = account;
   if (!apiKey) {
     throw new Error('API_KEY_NOT_CONFIGURED');
   }
 
   const baseUrl = resolveHeresnowBaseUrl();
   const url = new URL(`${baseUrl}/api/integrations/mvs/attendance`);
-  const companyId = normalizeHeresnowCompanyId(hn.companyId) || String(company.id);
-  const externalCompanyId =
-    normalizeHeresnowCompanyId(hn.externalCompanyId) || companyId || String(company.id);
   url.searchParams.set('companyId', companyId);
   url.searchParams.set('externalCompanyId', externalCompanyId);
   // since 파라미터는 HeresNow 쿼리 의미가 월 조회와 다를 수 있어
@@ -954,6 +968,8 @@ export async function pullHeresnowAttendance(company: Company, options?: { since
     }
   }
   if (successfulModeCount === 0) {
+    if (requireComplete && authFailureCount > 0) throw new Error('Unauthorized');
+    if (requireComplete && notFoundCount !== queryModes.length) throw new Error('HERESNOW_UPSTREAM_UNAVAILABLE');
     // 월 지정 동기화: 원격이 비었거나 기간/필터 미지원(401·404)이어도 "데이터 없음"으로 성공 처리
     if (sinceYmd || notFoundCount > 0) {
       const emptyDebug = {
@@ -962,30 +978,7 @@ export async function pullHeresnowAttendance(company: Company, options?: { since
         authFailureCount,
         notFoundCount
       };
-      if (options?.dryRun) {
-        return {
-          applied: 0,
-          total: 0,
-          errors: [],
-          unregisteredUsers: [],
-          debug: emptyDebug
-        };
-      }
-      await company.update({
-        settings: mergeHeresnowSettings(company, {
-          lastSyncAt: new Date().toISOString(),
-          lastSyncCount: 0,
-          lastSyncError: null
-        })
-      });
-      return {
-        applied: 0,
-        total: 0,
-        errors: [],
-        unregisteredUsers: [],
-        unregisteredAttendanceRecords: [],
-        debug: emptyDebug
-      };
+      return { rows: [], debug: emptyDebug };
     }
     if (authFailureCount > 0) {
       throw new Error('Unauthorized');
@@ -997,6 +990,30 @@ export async function pullHeresnowAttendance(company: Company, options?: { since
   debug.dedup.before = rows.length;
   debug.dedup.after = uniqueRows.length;
   debug.dedup.removed = rows.length - uniqueRows.length;
+  return { rows: uniqueRows, debug };
+}
+
+async function runForPullAccounts<T>(accounts: PullAccount[], run: (account: PullAccount) => Promise<T>) {
+  return Promise.all(accounts.map(async (account, index) => {
+    try {
+      return await run(account);
+    } catch (error) {
+      const cause = error instanceof Error ? error : new Error('HERESNOW_UPSTREAM_UNAVAILABLE');
+      if (accounts.length > 1) Object.assign(cause, { accountNumber: index + 1 });
+      throw cause;
+    }
+  }));
+}
+
+export async function pullHeresnowAttendance(company: Company, options?: { since?: string; dryRun?: boolean }) {
+  const accounts = getPullAccounts(company);
+  const results = await runForPullAccounts(accounts, account =>
+    fetchAttendanceForAccount(account, options, accounts.length > 1));
+  // Event IDs are local to each account. Deduplicate within each feed before merging.
+  const uniqueRows = results.flatMap(result => result.rows);
+  const debug = results[0].debug;
+  const { sinceYmd, monthEndYmd } = debug;
+  const accountTotals = results.map((result, index) => ({ accountNumber: index + 1, total: result.rows.length }));
 
   if (options?.dryRun) {
     return {
@@ -1004,10 +1021,29 @@ export async function pullHeresnowAttendance(company: Company, options?: { since
       total: uniqueRows.length,
       errors: [],
       unregisteredUsers: [],
+      accountTotals,
       debug
     };
   }
 
+  return sequelize.transaction(transaction => storePulledAttendance(
+    company, uniqueRows, { debug, accountTotals, sinceYmd, monthEndYmd }, transaction
+  ));
+}
+
+async function storePulledAttendance(
+  company: Company,
+  uniqueRows: HeresnowAttendanceRecord[],
+  scope: {
+    sinceYmd: string | null;
+    monthEndYmd: string | null;
+    debug: Awaited<ReturnType<typeof fetchAttendanceForAccount>>['debug'];
+    accountTotals: Array<{ accountNumber: number; total: number }>;
+  },
+  transaction: Transaction
+) {
+  const { debug, accountTotals, sinceYmd, monthEndYmd } = scope;
+  await company.reload({ transaction, lock: transaction.LOCK.UPDATE });
   let applied = 0;
   const errors: string[] = [];
   const unregisteredMap = new Map<string, {
@@ -1040,13 +1076,14 @@ export async function pullHeresnowAttendance(company: Company, options?: { since
           [Op.gte]: sinceYmd,
           [Op.lt]: nextMonthStart
         }
-      }
+      },
+      transaction
     });
   }
 
   for (const row of uniqueRows) {
     try {
-      await applyHeresnowRecord(company, row);
+      await applyHeresnowRecord(company, row, transaction);
       applied += 1;
     } catch (error: any) {
       const message = error?.message || 'sync_failed';
@@ -1116,33 +1153,26 @@ export async function pullHeresnowAttendance(company: Company, options?: { since
       lastSyncAt: new Date().toISOString(),
       lastSyncCount: applied,
       lastSyncError: errors.length ? errors.slice(0, 3).join('; ') : null,
-      unregisteredUsers,
-      unregisteredAttendanceRecords
+      ...(uniqueRows.length ? { unregisteredUsers, unregisteredAttendanceRecords } : {})
     })
-  });
+  }, { transaction });
 
-  return { applied, total: uniqueRows.length, errors, unregisteredUsers, unregisteredAttendanceRecords, debug };
+  return { applied, total: uniqueRows.length, errors, unregisteredUsers, unregisteredAttendanceRecords, debug, accountTotals };
 }
 
 export async function testHeresnowConnection(company: Company) {
-  const hn = getHeresnowSettings(company);
-  if (!hn.enabled) {
-    throw new Error('INTEGRATION_DISABLED');
-  }
+  const results = await runForPullAccounts(getPullAccounts(company), testHeresnowAccount);
+  const previewCount = results.reduce((total, result) => total + result.previewCount, 0);
+  return { ...results[0], previewCount, empty: previewCount === 0, accountCount: results.length };
+}
 
-  const apiKey =
-    (typeof hn.apiKey === 'string' && hn.apiKey.trim())
-    || process.env.MVS_INTEGRATION_API_KEY
-    || process.env.HERESNOW_INTEGRATION_API_KEY;
+async function testHeresnowAccount({ apiKey, companyId, externalCompanyId }: PullAccount) {
   if (!apiKey) {
     throw new Error('API_KEY_NOT_CONFIGURED');
   }
 
   const baseUrl = resolveHeresnowBaseUrl();
   const url = new URL(`${baseUrl}/api/integrations/mvs/attendance`);
-  const companyId = normalizeHeresnowCompanyId(hn.companyId) || String(company.id);
-  const externalCompanyId =
-    normalizeHeresnowCompanyId(hn.externalCompanyId) || companyId || String(company.id);
   url.searchParams.set('companyId', companyId);
   url.searchParams.set('externalCompanyId', externalCompanyId);
   url.searchParams.set('limit', '1');
@@ -1164,8 +1194,8 @@ export async function testHeresnowConnection(company: Company) {
   if (response.status === 404 || response.status === 204) {
     return {
       ok: true,
-      companyId: hn.companyId || String(company.id),
-      externalCompanyId: hn.externalCompanyId || String(company.id),
+      companyId,
+      externalCompanyId,
       previewCount: 0,
       empty: true
     };
@@ -1186,8 +1216,8 @@ export async function testHeresnowConnection(company: Company) {
   const rows = extractAttendanceRowsFromPayload(payload);
   return {
     ok: true,
-    companyId: hn.companyId || String(company.id),
-    externalCompanyId: hn.externalCompanyId || String(company.id),
+    companyId,
+    externalCompanyId,
     previewCount: typeof payload.count === 'number' ? payload.count : rows.length
   };
 }
@@ -1244,6 +1274,9 @@ export async function getHeresnowIntegrationStatus(company: Company) {
     externalCompanyId: hn.externalCompanyId || String(company.id),
     apiKeyHint,
     apiKeyMasked,
+    secondaryAccount: hn.secondaryAccount
+      ? { companyId: hn.secondaryAccount.companyId, apiConfigured: true }
+      : null,
     unregisteredUsers: hn.unregisteredUsers || [],
     unregisteredAttendanceRecords: hn.unregisteredAttendanceRecords || [],
     unregisteredCount: Array.isArray(hn.unregisteredUsers) ? hn.unregisteredUsers.length : 0,

@@ -1317,10 +1317,18 @@ export function buildExpenseApprovalPdfFilename(opts: {
   title?: string | null;
   date?: Date | string | null;
 }): string {
+  const date = new Date(opts.date ?? '');
+  if (!Number.isFinite(date.getTime())) {
+    throw new Error('The expense report creation date is missing or invalid.');
+  }
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit',
+  }).formatToParts(date);
+  const dateToken = ['year', 'month', 'day'].map(type => parts.find(part => part.type === type)?.value).join('-');
   return buildDocumentDownloadFilename({
     code: 'PV',
     companyName: opts.companyName,
     detail: opts.detail || opts.title || opts.voucherNo,
-    date: opts.date,
+    date: dateToken,
   });
 }

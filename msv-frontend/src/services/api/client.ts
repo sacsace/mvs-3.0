@@ -1,16 +1,13 @@
 import axios from 'axios';
 import { useErrorStore } from '../../store/errorStore';
+import { SESSION_EXPIRED_EVENT } from '../../utils/uiEvents';
 import {
   createEmptyListAxiosResponse,
   isCollectionListGet,
   isGetWithoutResponse,
   isNotificationFeedGet,
 } from '../../utils/listApi';
-import {
-  extendScrollHold,
-  holdScrollPosition,
-  isScrollHoldActive,
-} from '../../utils/preserveScroll';
+import { holdScrollPosition } from '../../utils/preserveScroll';
 
 const isMutatingHttpMethod = (method?: string): boolean => {
   const m = String(method || 'get').toLowerCase();
@@ -198,9 +195,7 @@ const updateStoredAuthToken = (token: string) => {
 
 const clearAuthAndRedirectLogin = () => {
   authStorage.removeItem(AUTH_STORAGE_KEY);
-  if (window.location.pathname !== '/login' && window.location.pathname !== '/') {
-    window.location.href = '/login';
-  }
+  window.dispatchEvent(new Event(SESSION_EXPIRED_EVENT));
 };
 
 /** 비밀번호 변경 등으로 session_version 이 바뀐 경우 — 강제 로그아웃 */
@@ -317,6 +312,7 @@ const requestSessionRefresh = async (currentToken: string): Promise<string | nul
       );
       const refreshedToken = response?.data?.data?.token;
       if (typeof refreshedToken === 'string' && refreshedToken.length > 0) {
+        if (getAuthTokenFromStorage() !== currentToken) return null;
         updateStoredAuthToken(refreshedToken);
         expiryWarningShownForToken = null;
         return refreshedToken;
@@ -584,6 +580,10 @@ api.interceptors.response.use(
         applyLoginNoticeVersion(notice);
       }
     }
+    if (response.data?.data?.token && (url.includes('/auth/login') || url.includes('/auth/webauthn/login'))) {
+      sessionSupersededHandled = false;
+      lastRefreshAt = 0;
+    }
     return response;
   },
   async (error) => {
@@ -598,12 +598,21 @@ api.interceptors.response.use(
       error.config?.url?.includes('/auth/login') ||
       error.config?.url?.includes('/auth/webauthn/login/');
 
+    const authFailure = error.response?.status === 401 || error.response?.status === 403;
+    if (authFailure) {
+      const requestAuthorization = error.config?.headers?.Authorization;
+      const currentToken = getAuthTokenFromStorage();
+      if (currentToken && requestAuthorization && requestAuthorization !== `Bearer ${currentToken}`) {
+        return Promise.reject(error);
+      }
+    }
+
     if (isSessionSupersededError(error)) {
       handleSessionSuperseded();
       return Promise.reject(error);
     }
     
-    if (error.response?.status === 401 || error.response?.status === 403) {
+    if (authFailure) {
       // 로그인 API가 아닌 경우에만 리다이렉트 처리
       if (!isLoginEndpoint) {
         const isUnauthorized = error.response?.status === 401;
@@ -644,10 +653,7 @@ api.interceptors.response.use(
             !String(error.config?.url || '').includes('/heresnow/'));
 
         if (isMvsSessionInvalid) {
-          authStorage.removeItem('mvs-auth-storage');
-          if (window.location.pathname !== '/login' && window.location.pathname !== '/') {
-            window.location.href = '/login';
-          }
+          clearAuthAndRedirectLogin();
           return Promise.reject(error);
         }
       }

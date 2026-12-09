@@ -1,4 +1,4 @@
-﻿# MVS Windows Tray Notifier v2.1
+﻿# MVS Windows Tray Notifier v2.3
 # Cross-Windows: Win7 balloon / Win8+ toast fallback / Win10+ ToastGeneric
 # DPAPI token, KO/EN UI, deep-link, startup toggle, since_id polling
 
@@ -36,7 +36,7 @@ Add-Type -AssemblyName System.Drawing
 Add-Type -AssemblyName System.Security
 
 $AppName = "MVS Notifier"
-$AppVersion = "2.2"
+$AppVersion = "2.3"
 $Publisher = "Minsub Ventures"
 $AppUserModelId = "MinsubVentures.MVS.Notifier"
 $UserAgent = "MVS-Notifier/$AppVersion"
@@ -47,6 +47,13 @@ $PollSeconds = 20
 $RefreshEveryTicks = 45  # ~15 min at 20s
 $FetchLimit = 50
 $MaxTrayTips = 5          # 한 번에 트레이/Toast로 보여줄 최대 건수
+$instanceName = "Local\MVS-Notifier-" + [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+$instanceCreated = $false
+$instanceMutex = New-Object System.Threading.Mutex($false, $instanceName, [ref]$instanceCreated)
+if (-not $instanceCreated) {
+  $instanceMutex.Dispose()
+  exit 0
+}
 
 function Get-MvsOsCapabilities {
   # Environment.OSVersion alone is unreliable; prefer CurrentBuildNumber.
@@ -184,7 +191,7 @@ function Get-AssetPath([string]$Name) {
   return $null
 }
 
-function Show-LoginDialog([string]$DefaultApi) {
+function Show-LoginDialog([string]$DefaultApi, [string]$DefaultUser, [bool]$StartWithWindows) {
   $form = New-Object System.Windows.Forms.Form
   $form.Text = "$(T 'MVS 알림 프로그램' $AppName) $AppVersion"
   $form.Size = New-Object System.Drawing.Size(460, 340)
@@ -231,7 +238,7 @@ function Show-LoginDialog([string]$DefaultApi) {
   $txtApi = New-Object System.Windows.Forms.TextBox
   $txtApi.Location = New-Object System.Drawing.Point(18, 98)
   $txtApi.Width = 406
-  $txtApi.Text = if ($DefaultApi) { $DefaultApi } else { "https://your-mvs-host/api" }
+  $txtApi.Text = $DefaultApi
 
   $lblUser = New-Object System.Windows.Forms.Label
   $lblUser.Text = T "사용자 ID" "User ID"
@@ -241,6 +248,7 @@ function Show-LoginDialog([string]$DefaultApi) {
   $txtUser = New-Object System.Windows.Forms.TextBox
   $txtUser.Location = New-Object System.Drawing.Point(18, 150)
   $txtUser.Width = 406
+  $txtUser.Text = $DefaultUser
 
   $lblPass = New-Object System.Windows.Forms.Label
   $lblPass.Text = T "비밀번호" "Password"
@@ -256,7 +264,7 @@ function Show-LoginDialog([string]$DefaultApi) {
   $chkStartup.Text = T "Windows 시작 시 자동 실행" "Start with Windows"
   $chkStartup.Location = New-Object System.Drawing.Point(18, 234)
   $chkStartup.AutoSize = $true
-  $chkStartup.Checked = $false
+  $chkStartup.Checked = $StartWithWindows
 
   $btnOk = New-Object System.Windows.Forms.Button
   $btnOk.Text = T "로그인" "Login"
@@ -276,13 +284,26 @@ function Show-LoginDialog([string]$DefaultApi) {
   $form.AcceptButton = $btnOk
   $form.CancelButton = $btnCancel
 
-  $result = $form.ShowDialog()
-  if ($result -ne [System.Windows.Forms.DialogResult]::OK) { return $null }
-  return [pscustomobject]@{
-    apiBase      = (Normalize-MvsApiBase $txtApi.Text)
-    userid       = $txtUser.Text.Trim()
-    password     = $txtPass.Text
-    startWithWin = [bool]$chkStartup.Checked
+  try {
+    while ($form.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
+      try {
+        if (-not $txtUser.Text.Trim() -or -not $txtPass.Text) {
+          throw (T "사용자 ID와 비밀번호를 입력하세요." "Enter your user ID and password.")
+        }
+        $nextConfig = Invoke-MvsLogin -ApiBase $txtApi.Text -UserId $txtUser.Text.Trim() -Password $txtPass.Text
+        $nextConfig.startWithWindows = $chkStartup.Checked
+        Write-JsonFile -Path $ConfigPath -Object $nextConfig
+        return $nextConfig
+      } catch {
+        [void][System.Windows.Forms.MessageBox]::Show($_.Exception.Message, $AppName)
+        $txtPass.Clear()
+        $form.ActiveControl = $txtPass
+        $form.DialogResult = [System.Windows.Forms.DialogResult]::None
+      }
+    }
+  } finally {
+    if ($pic.Image) { $pic.Image.Dispose() }
+    $form.Dispose()
   }
 }
 
@@ -299,7 +320,13 @@ function Normalize-MvsApiBase([string]$Raw) {
       $s = "https://$s"
     }
   }
-  $s = $s.TrimEnd("/")
+  $uri = $null
+  if (-not [Uri]::TryCreate($s, [UriKind]::Absolute, [ref]$uri) -or
+      $uri.Scheme -notin @("http", "https") -or -not $uri.Host -or
+      $uri.UserInfo -or $uri.Query -or $uri.Fragment) {
+    throw (T "올바른 MVS API 주소를 입력하세요." "Enter a valid MVS API URL.")
+  }
+  $s = $uri.AbsoluteUri.TrimEnd("/")
   # 흔한 오입력: .../api/auth/login, .../auth/login
   $s = $s -replace '/api/auth/login$', '/api'
   $s = $s -replace '/auth/login$', '/api'
@@ -311,26 +338,11 @@ function Normalize-MvsApiBase([string]$Raw) {
 
 function Get-MvsApiBaseCandidates([string]$Raw) {
   $primary = Normalize-MvsApiBase $Raw
-  $list = New-Object System.Collections.Generic.List[string]
-  if ($primary) { [void]$list.Add($primary) }
-  # 사용자가 이미 /api 를 넣었는데 서버가 루트에 API를 둔 경우(드묾)
-  $trimmed = [string]$Raw
-  if (-not [string]::IsNullOrWhiteSpace($trimmed)) {
-    $trimmed = $trimmed.Trim().TrimEnd("/")
-    if ($trimmed -notmatch '^[a-zA-Z][a-zA-Z0-9+.-]*://') {
-      if ($trimmed -match '^(localhost|127\.0\.0\.1)') { $trimmed = "http://$trimmed" } else { $trimmed = "https://$trimmed" }
-    }
-    $noApi = $trimmed -replace '/api$', ''
-    if ($noApi -and $noApi -ne $primary -and -not $list.Contains($noApi)) {
-      # 404 재시도용 — 보통은 쓰지 않음
-    }
-    # localhost:3000 → :5000/api (개발 프론트 주소 오입력)
-    if ($trimmed -match '^(https?://)(localhost|127\.0\.0\.1):3000(/api)?$') {
-      $dev = "http://$($Matches[2]):5000/api"
-      if (-not $list.Contains($dev)) { [void]$list.Add($dev) }
-    }
+  if (-not $primary) { return }
+  $primary
+  if ($primary -match '^https?://(localhost|127\.0\.0\.1):3000/api$') {
+    "http://$($Matches[1]):5000/api"
   }
-  return @($list)
 }
 
 function Get-HttpStatusCode($ErrorRecord) {
@@ -369,7 +381,7 @@ function Invoke-MvsLogin($ApiBase, $UserId, $Password) {
       $resp = Invoke-RestMethod -Method Post -Uri $uri `
         -ContentType "application/json; charset=utf-8" `
         -Headers (Get-NotifierHeaders "") `
-        -Body $body
+        -Body $body -TimeoutSec 10 -MaximumRedirection 0
       if (-not $resp.success -or -not $resp.data.token) {
         throw (T "로그인에 실패했습니다." "Login failed")
       }
@@ -400,8 +412,16 @@ function Invoke-MvsLogin($ApiBase, $UserId, $Password) {
     $en404 = "Login failed (404). Use the backend API URL, not the www site.`r`nIn MVS web: Alarms → Desktop Notifier → Copy API URL.`r`nTried: $triedText"
     throw (T $ko404 $en404)
   }
-  if ($code -eq 401 -or $code -eq 403) {
+  if ($code -eq 401) {
     throw (T "아이디 또는 비밀번호가 올바르지 않습니다." "Invalid user ID or password.")
+  }
+  if ($code -eq 403) {
+    switch (Get-ApiErrorCode $lastErr) {
+      "SUBSCRIPTION_INACTIVE" { throw (T "서비스 이용이 중지되었습니다." "The subscription is inactive.") }
+      "SUBSCRIPTION_NOT_STARTED" { throw (T "서비스 이용 기간이 아직 시작되지 않았습니다." "The subscription has not started.") }
+      "SUBSCRIPTION_EXPIRED" { throw (T "서비스 이용 기간이 만료되었습니다." "The subscription has expired.") }
+    }
+    throw (T "로그인 권한이 거부되었습니다. 관리자에게 문의하세요." "Sign-in was denied. Contact your administrator.")
   }
   if ($detail) { throw $detail }
   throw (T "로그인에 실패했습니다." "Login failed")
@@ -411,7 +431,7 @@ function Invoke-MvsRefresh([string]$ApiBase, [string]$Token) {
   $resp = Invoke-RestMethod -Method Post -Uri "$ApiBase/auth/refresh" `
     -Headers (Get-NotifierHeaders $Token) `
     -ContentType "application/json; charset=utf-8" `
-    -Body "{}"
+    -Body "{}" -TimeoutSec 10
   if (-not $resp.success -or -not $resp.data.token) {
     throw "Refresh failed"
   }
@@ -464,7 +484,7 @@ function Get-MvsNotifications([string]$ApiBase, [string]$Token, [long]$SinceId) 
   $qs = "page=1&limit=$FetchLimit"
   if ($SinceId -gt 0) { $qs += "&since_id=$SinceId" }
   $resp = Invoke-RestMethod -Method Get -Uri "$ApiBase/notifications?$qs" `
-    -Headers (Get-NotifierHeaders $Token)
+    -Headers (Get-NotifierHeaders $Token) -TimeoutSec 10
   if ($resp.success -and $resp.data) { return @($resp.data) }
   return @()
 }
@@ -472,7 +492,7 @@ function Get-MvsNotifications([string]$ApiBase, [string]$Token, [long]$SinceId) 
 function Get-MvsInbox([string]$ApiBase, [string]$Token) {
   try {
     $resp = Invoke-RestMethod -Method Get -Uri "$ApiBase/notifications/inbox" `
-      -Headers (Get-NotifierHeaders $Token)
+      -Headers (Get-NotifierHeaders $Token) -TimeoutSec 10
     if ($resp.success -and $resp.data) { return @($resp.data) }
   } catch { }
   return @()
@@ -672,20 +692,10 @@ if ($Setup -or -not $config -or -not $tokenNow) {
       if ($defs -and $defs.apiBaseHint) { $hintApi = [string]$defs.apiBaseHint }
     } catch { }
   }
-  $login = Show-LoginDialog -DefaultApi $hintApi
-  if (-not $login) { exit 0 }
-  try {
-    $config = Invoke-MvsLogin -ApiBase $login.apiBase -UserId $login.userid -Password $login.password
-    $config.startWithWindows = [bool]$login.startWithWin
-    Write-JsonFile -Path $ConfigPath -Object $config
-    Set-StartWithWindows -Enable ([bool]$login.startWithWin)
-  } catch {
-    [System.Windows.Forms.MessageBox]::Show(
-      "$(T '로그인 실패' 'Login failed'): $($_.Exception.Message)",
-      $AppName
-    ) | Out-Null
-    exit 1
-  }
+  $nextConfig = Show-LoginDialog -DefaultApi $hintApi -DefaultUser $config.userid -StartWithWindows (Test-StartWithWindows)
+  if (-not $nextConfig) { exit 0 }
+  $config = $nextConfig
+  Set-StartWithWindows -Enable $config.startWithWindows
 } else {
   # migrate plaintext token if present
   $plain = Get-ConfigToken $config
@@ -818,18 +828,12 @@ function Sync-Notifications([bool]$ForceTip) {
   $since = if ($script:Primed) { $script:MaxSeenNumericId } else { 0 }
   try {
     $rows = Get-MvsNotifications -ApiBase $config.apiBase -Token $token -SinceId $since
-    $inbox = @()
-    if ($script:Primed -or $ForceTip) {
-      $inbox = Get-MvsInbox -ApiBase $config.apiBase -Token $token
-    }
+    $inbox = Get-MvsInbox -ApiBase $config.apiBase -Token $token
     $script:AuthFailStreak = 0
   } catch {
-    $code = Get-ApiErrorCode $_
-    if ($code -eq "SESSION_SUPERSEDED") {
-      [void](Try-RefreshToken)
-      return
-    }
-    if (Try-RefreshToken) {
+    $status = Get-HttpStatusCode $_
+    $authError = $status -in @(401, 403)
+    if ($authError -and (Try-RefreshToken)) {
       try {
         $token = Get-ConfigToken $config
         $rows = Get-MvsNotifications -ApiBase $config.apiBase -Token $token -SinceId $since
@@ -837,15 +841,20 @@ function Sync-Notifications([bool]$ForceTip) {
         $script:AuthFailStreak = 0
       } catch {
         $script:AuthFailStreak++
-        if ($ForceTip -or $script:AuthFailStreak -ge 5) {
+        if ($ForceTip -or $script:AuthFailStreak -eq 5) {
           Show-Tip $AppName (T "세션이 만료되었습니다. 트레이에서 다시 로그인하세요." "Session expired. Use Re-login from the tray menu.") $null
         }
         return
       }
     } else {
       $script:AuthFailStreak++
-      if ($ForceTip -or $script:AuthFailStreak -ge 5) {
-        Show-Tip $AppName (T "MVS에 연결할 수 없습니다. 네트워크 또는 로그인을 확인하세요." "Cannot reach MVS. Check network or Re-login.") $null
+      if ($ForceTip -or $script:AuthFailStreak -eq 5) {
+        $message = if ($authError) {
+          T "세션이 만료되었습니다. 트레이에서 다시 로그인하세요." "Session expired. Use Re-login from the tray menu."
+        } else {
+          T "MVS에 연결할 수 없습니다. API 주소와 네트워크를 확인하세요." "Cannot reach MVS. Check the API URL and network."
+        }
+        Show-Tip $AppName $message $null
       }
       return
     }
@@ -955,24 +964,17 @@ $miLang.add_Click({
 })
 
 $miRelogin.add_Click({
-  $login = Show-LoginDialog -DefaultApi $config.apiBase
-  if (-not $login) { return }
-  try {
-    $config = Invoke-MvsLogin -ApiBase $login.apiBase -UserId $login.userid -Password $login.password
-    $config.startWithWindows = [bool]$login.startWithWin
-    Save-Config
-    Set-StartWithWindows -Enable ([bool]$login.startWithWin)
-    $script:Primed = $false
-    $script:AuthFailStreak = 0
-    $miStartup.Text = $(if ($login.startWithWin) { T "시작 시 실행: 켜짐" "Start with Windows: ON" } else { T "시작 시 실행: 꺼짐" "Start with Windows: OFF" })
-    Show-Tip $AppName (T "로그인되었습니다. 웹 세션과 독립입니다." "Logged in. Web sessions stay independent.") (Build-OpenUrl "")
-    Sync-Notifications -ForceTip $false
-  } catch {
-    [System.Windows.Forms.MessageBox]::Show(
-      "$(T '로그인 실패' 'Login failed'): $($_.Exception.Message)",
-      $AppName
-    ) | Out-Null
-  }
+  $nextConfig = Show-LoginDialog -DefaultApi $script:config.apiBase -DefaultUser $script:config.userid -StartWithWindows (Test-StartWithWindows)
+  if (-not $nextConfig) { return }
+  $script:config = $nextConfig
+  Set-StartWithWindows -Enable $nextConfig.startWithWindows
+  $script:SeenIds.Clear()
+  $script:MaxSeenNumericId = 0L
+  $script:LastOpenUrl = $nextConfig.webBase
+  $script:Primed = $false
+  $script:AuthFailStreak = 0
+  $miStartup.Text = $(if ($nextConfig.startWithWindows) { T "시작 시 실행: 켜짐" "Start with Windows: ON" } else { T "시작 시 실행: 꺼짐" "Start with Windows: OFF" })
+  Sync-Notifications -ForceTip $true
 })
 
 $miExit.add_Click({
@@ -993,4 +995,8 @@ $timer.Start()
 Show-Tip $AppName (T "v$AppVersion 실행 중 · 웹 로그인과 세션 분리" "v$AppVersion running · independent of web login") (Build-OpenUrl "")
 Sync-Notifications -ForceTip $false
 
-[System.Windows.Forms.Application]::Run()
+try {
+  [System.Windows.Forms.Application]::Run()
+} finally {
+  $instanceMutex.Dispose()
+}

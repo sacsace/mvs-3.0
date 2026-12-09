@@ -8,13 +8,13 @@ import {
 } from '../services/deleteCompanyCascade';
 import { validateBody } from '../middleware/validate';
 import sequelize from '../config/database';
-import { enrichCompanyList, serializeCompanyBase, batchGstNumbersByCompany } from '../utils/companySerializer';
+import { enrichCompanyList, serializeCompanyBase, batchGstNumbersByCompany, maskHeresnowSettingsForApi } from '../utils/companySerializer';
 import { canSelectOtherCompany } from '../utils/companyScope';
 import {
   buildReferenceCacheKey,
   referenceCacheGet,
   referenceCacheSet,
-  referenceCacheDel,
+  invalidateCompaniesCache,
 } from '../utils/redisCache';
 import {
   getCompanyBankTransferSettings,
@@ -76,10 +76,6 @@ const companyGstTableExists = async (): Promise<boolean> => {
   }
 };
 
-const invalidateCompaniesCache = async () => {
-  await referenceCacheDel('ref:companies:*');
-  await referenceCacheDel('ref:company:*');
-};
 
 const COMPANY_FIELD_LABELS: Record<string, string> = {
   name: '회사명',
@@ -761,7 +757,7 @@ router.post(
     await invalidateCompaniesCache();
         res.status(201).json({
       success: true,
-      data: finalCompany,
+      data: finalCompany?.settings ? { ...finalCompany, settings: maskHeresnowSettingsForApi(finalCompany.settings) } : finalCompany,
       message: '회사가 성공적으로 생성되었습니다.',
       warning: gstWarning || undefined
     });
@@ -836,6 +832,11 @@ router.put(
       updateData.settings = {
         ...existingSettings,
         ...incomingSettings,
+        integrations: {
+          ...existingSettings.integrations,
+          ...incomingSettings.integrations,
+          heresnow: existingSettings.integrations?.heresnow
+        },
         bank_transfer: mergeBankTransferSettings(
           getCompanyBankTransferSettings(existingSettings),
           getCompanyBankTransferSettings(incomingSettings)
@@ -1287,7 +1288,8 @@ router.put(
     await invalidateCompaniesCache();
     res.json({
       success: true,
-      data: updatedCompany,
+      data: updatedCompany?.settings
+        ? { ...updatedCompany, settings: maskHeresnowSettingsForApi(updatedCompany.settings) } : updatedCompany,
       message: '회사 정보가 성공적으로 수정되었습니다.'
     });
   } catch (error: any) {

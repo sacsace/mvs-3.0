@@ -638,7 +638,7 @@ export async function calculateAnnualLeave(userId: number, excludeVacationId?: n
       ? 0
       : Math.ceil((eligibilityDate.getTime() - today.getTime()) / DAY_MS);
 
-    let totalEarnedDays = calculateAnnualLeaveTotalDays(hireDate, leaveYear, eligibilityDate, policy);
+    const totalEarnedDays = calculateAnnualLeaveTotalDays(hireDate, leaveYear, eligibilityDate, policy);
 
     const accrualPeriod = getAnnualLeaveAccrualPeriod(hireDate, leaveYear, eligibilityDate);
     const leaveYearLabel = buildEmployeeAccrualLeaveYearLabel(leaveYear, accrualPeriod);

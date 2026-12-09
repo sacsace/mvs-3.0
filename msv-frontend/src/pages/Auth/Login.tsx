@@ -670,7 +670,6 @@ const Login: React.FC = () => {
                   id="userid"
                   name="userid"
                   autoComplete="username"
-                  autoFocus
                   value={formData.userid}
                   onChange={handleChange}
                   inputProps={{ 'aria-label': t('login.userID') }}
@@ -822,8 +821,11 @@ const Login: React.FC = () => {
                   to={link.to}
                   variant="caption"
                   sx={{
-                    color: alpha(theme.palette.text.secondary, 0.82),
-                    fontSize: '0.6875rem',
+                    color: 'text.primary',
+                    fontSize: '0.75rem',
+                    minHeight: 24,
+                    display: 'inline-flex',
+                    alignItems: 'center',
                     fontWeight: 600,
                     textDecoration: 'none',
                     whiteSpace: 'nowrap',

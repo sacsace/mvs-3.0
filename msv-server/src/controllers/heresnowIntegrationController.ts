@@ -5,6 +5,7 @@ import {
   getHeresnowIntegrationStatus,
   getHeresnowSettings,
   mergeHeresnowSettings,
+  normalizeHeresnowCompanyId,
   processHeresnowDispatch,
   pullHeresnowAttendance,
   testHeresnowConnection,
@@ -120,6 +121,8 @@ export const getHeresnowStatus = async (req: AuthRequest, res: Response) => {
     if (!canManage) {
       // 일반 사용자에게는 연동 민감 상태(키 힌트/설정 상태)를 노출하지 않음
       delete (status as any).apiKeyHint;
+      delete (status as any).apiKeyMasked;
+      delete (status as any).secondaryAccount;
       delete (status as any).apiConfigured;
       delete (status as any).dispatchConfigured;
     }
@@ -173,6 +176,7 @@ export const syncHeresnowAttendance = async (req: AuthRequest, res: Response) =>
       success: false,
       message: mapped.message,
       code: mapped.code,
+      accountNumber: error?.accountNumber,
       error: process.env.NODE_ENV === 'development' ? String(error?.message || '') : undefined
     });
   }
@@ -199,6 +203,7 @@ export const previewHeresnowAttendance = async (req: AuthRequest, res: Response)
       success: false,
       message: mapped.message,
       code: mapped.code,
+      accountNumber: error?.accountNumber,
       error: process.env.NODE_ENV === 'development' ? String(error?.message || '') : undefined
     });
   }
@@ -224,6 +229,7 @@ export const testHeresnowAttendanceConnection = async (req: AuthRequest, res: Re
       success: false,
       message: mapped.message,
       code: mapped.code,
+      accountNumber: error?.accountNumber,
       error: process.env.NODE_ENV === 'development' ? String(error?.message || '') : undefined
     });
   }
@@ -236,13 +242,40 @@ export const updateHeresnowSettings = async (req: AuthRequest, res: Response) =>
       return res.status(404).json({ success: false, message: '회사 정보를 찾을 수 없습니다.' });
     }
 
-    const { enabled, companyId, externalCompanyId, apiKey } = req.body || {};
+    const { enabled, companyId, externalCompanyId, apiKey, secondaryAccount } = req.body || {};
     const current = getHeresnowSettings(company);
+    const primaryId = normalizeHeresnowCompanyId(companyId != null ? String(companyId) : '') || current.companyId;
+    let secondary = current.secondaryAccount;
+    if (secondaryAccount === null) {
+      secondary = null;
+    } else if (secondaryAccount !== undefined) {
+      const id = normalizeHeresnowCompanyId(
+        typeof secondaryAccount?.companyId === 'string' ? secondaryAccount.companyId : ''
+      );
+      const key = (typeof secondaryAccount?.apiKey === 'string' ? secondaryAccount.apiKey.trim() : '') ||
+        (id === current.secondaryAccount?.companyId ? current.secondaryAccount?.apiKey : undefined);
+      if (!id || !key || id.length > 200 || key.length > 4096) {
+        return res.status(400).json({
+          success: false,
+          message: '두 번째 HeresNow 계정의 회사 ID와 API 키를 입력하세요.',
+          code: 'HERESNOW_SECONDARY_CREDENTIALS_REQUIRED',
+        });
+      }
+      secondary = { companyId: id, apiKey: key };
+    }
+    if (secondary && secondary.companyId === primaryId) {
+      return res.status(400).json({
+        success: false,
+        message: '두 HeresNow 계정의 회사 ID는 달라야 합니다.',
+        code: 'HERESNOW_DUPLICATE_COMPANY',
+      });
+    }
     const normalizedApiKey =
       typeof apiKey === 'string'
         ? apiKey.trim()
         : undefined;
     const nextSettings = mergeHeresnowSettings(company, {
+      secondaryAccount: secondary,
       enabled: typeof enabled === 'boolean' ? enabled : current.enabled,
       companyId:
         companyId != null && String(companyId).trim()
