@@ -94,6 +94,7 @@ import { getUploadUrl } from '../../utils/uploadUrl';
 
 const MENU_ROUTE = '/work/project-management';
 const STATUS_KEYS = ['planning', 'in_progress', 'on_hold', 'completed', 'cancelled'] as const;
+const DEFAULT_STATUS_FILTER = 'planning,in_progress';
 
 function normalizeStatus(status: string): string {
   if (status === 'active') return 'in_progress';
@@ -429,7 +430,7 @@ const ProjectManagement: React.FC = () => {
   const [openDialog, setOpenDialog] = useState(false);
   const [selectedProject, setSelectedProject] = useState<ProjectRow | null>(null);
   const [searchTerm, setSearchTerm] = useState('');
-  const [statusFilter, setStatusFilter] = useState('all');
+  const [statusFilter, setStatusFilter] = useState(DEFAULT_STATUS_FILTER);
   const [managerFilter, setManagerFilter] = useState('all');
   /** root/audit: 로그인 소속 회사를 기본 선택 */
   const [selectedCompanyId, setSelectedCompanyId] = useState<number | ''>(() => {
@@ -838,7 +839,7 @@ const ProjectManagement: React.FC = () => {
 
   const resetFilters = () => {
     setSearchTerm('');
-    setStatusFilter('all');
+    setStatusFilter(DEFAULT_STATUS_FILTER);
     setManagerFilter('all');
     const loginId = Number(user?.company_id);
     setSelectedCompanyId(
@@ -946,6 +947,7 @@ const ProjectManagement: React.FC = () => {
               onChange={(e) => setStatusFilter(e.target.value)}
             >
               <MenuItem value="all">{t('projectManagement.filters.allStatuses')}</MenuItem>
+              <MenuItem value={DEFAULT_STATUS_FILTER}>{t('projectManagement.filters.planningAndInProgress')}</MenuItem>
               {STATUS_KEYS.map((s) => (
                 <MenuItem key={s} value={s}>
                   {statusLabel(s)}

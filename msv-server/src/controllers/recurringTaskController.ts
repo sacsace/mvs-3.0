@@ -145,6 +145,7 @@ async function ensureRecurringSchema() {
       frequency: { type: DataTypes.STRING(20), allowNull: false, defaultValue: 'MONTHLY' },
       default_priority: { type: DataTypes.STRING(20), allowNull: false, defaultValue: 'medium' },
       default_due_day: { type: DataTypes.INTEGER, allowNull: true },
+      annual_due_month: { type: DataTypes.INTEGER, allowNull: true },
       requires_attachment: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: false },
       requires_verification: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: false },
       sort_order: { type: DataTypes.INTEGER, allowNull: false, defaultValue: 0 },
@@ -255,7 +256,12 @@ async function loadRecurringBoard(
 
 function canManageRecurring(user: RequestWithUser['user'], member: any): boolean {
   if (user?.role === 'root') return true;
+  if (user?.role === 'audit') return false;
   return member?.role === 'owner';
+}
+
+function canViewAllRecurringTasks(user: RequestWithUser['user']): boolean {
+  return user.role === 'root' || user.role === 'audit';
 }
 
 function normalizeFrequency(value: unknown): (typeof FREQUENCIES)[number] {
@@ -263,6 +269,11 @@ function normalizeFrequency(value: unknown): (typeof FREQUENCIES)[number] {
   return (FREQUENCIES as readonly string[]).includes(raw)
     ? (raw as (typeof FREQUENCIES)[number])
     : 'MONTHLY';
+}
+
+function isAnnualDueDateValid(month: number, day: number): boolean {
+  return Number.isInteger(month) && month >= 1 && month <= 12 &&
+    Number.isInteger(day) && day >= 1 && day <= new Date(2000, month, 0).getDate();
 }
 
 function normalizeInstanceStatus(value: unknown): InstanceStatus | null {
@@ -474,6 +485,13 @@ export const createRecurringTemplate = async (req: RequestWithUser, res: Respons
     const board = loaded.board!;
     const name = String(req.body.name || '').trim();
     if (!name) return res.status(400).json({ success: false, message: '업무명을 입력하세요.' });
+    const frequency = normalizeFrequency(req.body.frequency);
+    const annualDueMonth = frequency === 'ANNUALLY' && req.body.annual_due_month != null
+      ? Number(req.body.annual_due_month)
+      : null;
+    if (annualDueMonth != null && !isAnnualDueDateValid(annualDueMonth, Number(req.body.default_due_day))) {
+      return res.status(400).json({ success: false, message: '유효한 연간 마감 월과 일을 입력하세요.' });
+    }
 
     const maxOrder =
       (await RecurringTaskTemplate.max('sort_order', { where: { board_id: board.id } })) ?? -1;
@@ -486,7 +504,8 @@ export const createRecurringTemplate = async (req: RequestWithUser, res: Respons
       code: req.body.code ? String(req.body.code).trim().slice(0, 50) : null,
       description: req.body.description ? String(req.body.description).trim() : null,
       category: req.body.category ? String(req.body.category).trim().slice(0, 100) : null,
-      frequency: normalizeFrequency(req.body.frequency),
+      frequency,
+      annual_due_month: annualDueMonth,
       default_priority: String(req.body.default_priority || 'medium').slice(0, 20),
       default_due_day:
         req.body.default_due_day != null && Number(req.body.default_due_day) > 0
@@ -552,6 +571,14 @@ export const updateRecurringTemplate = async (req: RequestWithUser, res: Respons
           ? Math.min(31, Number(req.body.default_due_day))
           : null;
     }
+    const frequency = patch.frequency ?? row.frequency;
+    const rawAnnualDueMonth = req.body.annual_due_month === undefined ? row.annual_due_month : req.body.annual_due_month;
+    const annualDueMonth = frequency === 'ANNUALLY' && rawAnnualDueMonth != null ? Number(rawAnnualDueMonth) : null;
+    const dueDay = req.body.default_due_day === undefined ? row.default_due_day : req.body.default_due_day;
+    if (annualDueMonth != null && !isAnnualDueDateValid(annualDueMonth, Number(dueDay))) {
+      return res.status(400).json({ success: false, message: '유효한 연간 마감 월과 일을 입력하세요.' });
+    }
+    patch.annual_due_month = annualDueMonth;
     if (req.body.requires_attachment != null) {
       patch.requires_attachment = Boolean(req.body.requires_attachment);
     }
@@ -1178,12 +1205,18 @@ export const getRecurringChecklist = async (req: RequestWithUser, res: Response)
       }),
     ]);
 
+    const scheduledTemplateIds = new Set(templates
+      .filter((t) => frequencyAppliesToPeriod(String(t.frequency), parsed.month, t.annual_due_month))
+      .map((t) => Number(t.id)));
+    const existingTemplateIds = new Set(instances.map((row) => Number(row.template_id)));
     const applicableTemplates = templates.filter((t) =>
-      frequencyAppliesToPeriod(String(t.frequency), parsed.month)
+      scheduledTemplateIds.has(Number(t.id)) || existingTemplateIds.has(Number(t.id))
     );
     const applicableTemplateIds = applicableTemplates.map((t) => Number(t.id));
 
-    /** 고객사×해당기간 템플릿마다 담당자가 있어야 체크리스트에 표시 (배정 우선, 없으면 인스턴스 담당) */
+    const canViewAllChecklist = canViewAllRecurringTasks(req.user!);
+    const viewerId = Number(req.user!.id);
+    // 현재 배정을 우선하고, 배정이 없으면 해당 월 인스턴스의 담당자를 사용한다.
     const assignmentByKey = new Map<string, any>();
     for (const a of assignments) {
       if (a.assigned_user_id == null || Number(a.assigned_user_id) <= 0) continue;
@@ -1194,7 +1227,7 @@ export const getRecurringChecklist = async (req: RequestWithUser, res: Response)
       instanceByKey.set(`${row.customer_id}:${row.template_id}`, row);
     }
 
-    /** 고객사는 해당기간 템플릿 담당이 모두 있을 때만 표시. 담당자가 여러 명이면 담당자별 행으로 분리 */
+    // 업무별로 범위를 적용하고, 같은 고객사의 업무를 담당자별 행으로 묶는다.
     const visibleClients: any[] = [];
     for (const client of clients) {
       const customerId = Number(client.customer_id);
@@ -1204,30 +1237,25 @@ export const getRecurringChecklist = async (req: RequestWithUser, res: Response)
         string,
         { id: number; username: string; userid?: string | null }
       > = {};
-      let fullyAssigned = true;
       for (const templateId of applicableTemplateIds) {
         const a = assignmentByKey.get(`${customerId}:${templateId}`);
         const inst = instanceByKey.get(`${customerId}:${templateId}`);
+        if (!inst && !scheduledTemplateIds.has(templateId)) continue;
         const uid = Number(a?.assigned_user_id || inst?.assigned_user_id || 0);
-        if (!uid) {
-          fullyAssigned = false;
-          break;
-        }
-        const username = String(
+        if (!canViewAllChecklist && (!uid || uid !== viewerId)) continue;
+        const username = uid ? String(
           a?.assignee?.username ||
             a?.assignee?.userid ||
             inst?.assignee?.username ||
             inst?.assignee?.userid ||
             uid
-        ).trim();
+        ).trim() : '';
         assigneeByTemplate[String(templateId)] = {
           id: uid,
           username,
           userid: a?.assignee?.userid ?? inst?.assignee?.userid ?? null,
         };
       }
-      if (!fullyAssigned) continue;
-
       const byAssignee = new Map<
         number,
         {
@@ -1260,9 +1288,9 @@ export const getRecurringChecklist = async (req: RequestWithUser, res: Response)
         visibleClients.push({
           ...base,
           row_key: `${customerId}:${assigneeUserId}`,
-          assignee_user_id: assigneeUserId,
+          assignee_user_id: assigneeUserId || null,
           assignee_label: group.username,
-          assignee_names: [group.username],
+          assignee_names: group.username ? [group.username] : [],
           template_ids: group.templateIds,
           assignee_by_template: group.assigneeByTemplate,
         });
@@ -1270,17 +1298,8 @@ export const getRecurringChecklist = async (req: RequestWithUser, res: Response)
     }
 
     const canManage = canManageRecurring(req.user!, loaded.member);
-    const memberRole = String(loaded.member?.role || '');
-    /** 보드 Admin(owner)만 전체. 시스템 audit/admin이어도 보드 멤버면 본인 담당만 */
-    const canViewAllChecklist = memberRole === 'owner' || req.user!.role === 'root';
-    const scopedClients = canViewAllChecklist
-      ? visibleClients
-      : visibleClients.filter(
-          (c: any) => Number(c.assignee_user_id) === Number(req.user!.id)
-        );
-
     const allowedInstanceKeys = new Set<string>();
-    for (const c of scopedClients) {
+    for (const c of visibleClients) {
       const customerId = Number(c.customer_id);
       const templateIds = Array.isArray(c.template_ids) ? c.template_ids : applicableTemplateIds;
       for (const templateId of templateIds) {
@@ -1321,9 +1340,9 @@ export const getRecurringChecklist = async (req: RequestWithUser, res: Response)
         can_manage: canManage,
         templates: applicableTemplates,
         all_templates: templates,
-        clients: scopedClients,
+        clients: visibleClients,
         clients_total: clients.length,
-        clients_hidden_unassigned: Math.max(0, clients.length - visibleClients.length),
+        clients_hidden_unassigned: 0,
         instances: enriched,
         summary: {
           total,
@@ -1445,8 +1464,15 @@ export const getRecurringInstance = async (req: RequestWithUser, res: Response) 
       ],
     });
 
+    const viewer = req.user!;
+    const assignedUserId = Number(assignment?.assigned_user_id || full.assigned_user_id || 0);
+    if (!canViewAllRecurringTasks(viewer) && assignedUserId !== Number(viewer.id)) {
+      return res.status(403).json({ success: false, message: '담당 업무만 조회할 수 있습니다.' });
+    }
+
     /** 배정은 있는데 인스턴스에 안 심어져 있으면 DB에도 맞춰 둠 */
     if (
+      viewer.role !== 'audit' &&
       assignment &&
       ((full.assigned_user_id == null && assignment.assigned_user_id) ||
         (full.reviewer_user_id == null && assignment.reviewer_user_id))
@@ -1465,8 +1491,8 @@ export const getRecurringInstance = async (req: RequestWithUser, res: Response) 
       data: {
         ...data,
         can_manage: perms.manage,
-        can_edit: perms.ok,
-        can_verify: perms.manage || perms.isReviewer,
+        can_edit: viewer.role !== 'audit' && perms.ok,
+        can_verify: viewer.role !== 'audit' && (perms.manage || perms.isReviewer),
       },
     });
   } catch (error: any) {

@@ -284,6 +284,8 @@ export default {
       notices: '공지사항',
       more: '더보기',
       noticeDetail: '공지사항 상세',
+      unreadNotice: '미확인 공지사항',
+      openNotice: '공지 보기',
       accessDenied: '이 메뉴에 접근할 권한이 없습니다.',
       accessDeniedTitle: '접근 권한 없음',
       geoNotAvailable: '이 브라우저에서는 위치 정보를 사용할 수 없습니다.',
@@ -2755,8 +2757,7 @@ export default {
             '담당이 지정된 고객사 × 이 기간 템플릿만 생성합니다. 이미 있는 건은 유지됩니다.',
           empty: '이 기간에 생성된 업무가 없습니다. 「이 달 생성」을 눌러 주세요.',
           needSetup: '고객사와 템플릿을 먼저 등록하세요.',
-          needAssignees:
-            '담당이 지정된 고객사만 표시됩니다. 「담당 배정」에서 이번 달 업무 담당자를 모두 지정하세요.',
+          needAssignees: '이번 달에 표시할 담당 업무가 없습니다.',
           cellEmpty: '—',
           cellUnassigned: '미배정',
           done: '완료',
@@ -2802,6 +2803,7 @@ export default {
           category: '분류',
           frequency: '주기',
           dueDay: '마감일(일)',
+          annualDueMonth: '마감 월',
           priority: '우선순위',
           requiresAttachment: '첨부 필수',
           requiresVerification: '검증 필수',
@@ -2889,6 +2891,7 @@ export default {
           saveFailed: '저장에 실패했습니다.',
           notApplicableForbidden: '해당 없음 처리는 소유자 또는 담당자만 할 수 있습니다.',
           nameRequired: '업무명을 입력하세요.',
+          annualDueDateInvalid: '선택한 달에 해당하는 마감일을 입력하세요.',
           clientsRequired: '고객사를 선택하세요.'
         }
       },
@@ -3066,6 +3069,7 @@ export default {
         allCompanies: '전체 회사',
         status: '상태',
         allStatuses: '전체 상태',
+        planningAndInProgress: '기획 · 진행중',
         manager: '담당자',
         allManagers: '전체 담당자'
       },

@@ -86,7 +86,11 @@ export const getProjects = async (req: RequestWithUser, res: Response) => {
     const { page = 1, limit = 10, status = '', manager_id = '', company_id, q = '' } = req.query;
 
     const whereClause: any = companyScopeWhere(user, company_id);
-    if (status) whereClause.status = normalizeProjectStatus(status);
+    if (status === 'planning,in_progress') {
+      whereClause.status = { [Op.in]: ['planning', 'in_progress', 'active'] };
+    } else if (status) {
+      whereClause.status = normalizeProjectStatus(status);
+    }
     if (manager_id) whereClause.project_manager = Number(manager_id);
 
     const search = String(q || '').trim();

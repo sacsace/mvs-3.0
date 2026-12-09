@@ -20,6 +20,8 @@ export interface User {
   avatar_url?: string | null;
 }
 
+export const LOGIN_NOTICE_PROMPT_KEY = 'mvs_login_notice_prompt';
+
 interface AuthState {
   isAuthenticated: boolean;
   token: string | null;
@@ -53,6 +55,11 @@ export const useStore = create<AuthState>()(
       user: null,
       login: (token: string, user: User) => {
         bindNotificationPrefsUser(user.id);
+        try {
+          sessionStorage.removeItem(LOGIN_NOTICE_PROMPT_KEY);
+        } catch {
+          // The dashboard can still show a prompt when storage is unavailable.
+        }
         set({
           isAuthenticated: true,
           token,

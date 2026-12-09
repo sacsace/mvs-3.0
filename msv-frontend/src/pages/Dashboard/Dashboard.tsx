@@ -70,7 +70,9 @@ import {
 } from '@mui/icons-material';
 import { Tooltip as RechartsTooltip, ResponsiveContainer, PieChart, Pie, Cell } from 'recharts';
 import { useNavigate } from 'react-router-dom';
-import { useStore, useMenuStore } from '../../store';
+import { LOGIN_NOTICE_PROMPT_KEY, useStore, useMenuStore } from '../../store';
+import ConfirmDialog from '../../components/Common/ConfirmDialog';
+import { useConfirmDialog } from '../../hooks/useConfirmDialog';
 import {
   api,
   noticeService,
@@ -429,6 +431,8 @@ const Dashboard: React.FC = () => {
   const [receivedExpenses, setReceivedExpenses] = useState<any[]>([]);
   const [transferExpenses, setTransferExpenses] = useState<any[]>([]);
   const [noticeDialogOpen, setNoticeDialogOpen] = useState(false);
+  const loginNoticePrompt = useConfirmDialog();
+  const { showConfirm: showLoginNotice } = loginNoticePrompt;
   const [selectedNotice, setSelectedNotice] = useState<any | null>(null);
   const [noticeDetailLoading, setNoticeDetailLoading] = useState(false);
   const [selectedPollOptionId, setSelectedPollOptionId] = useState<number | null>(null);
@@ -1848,7 +1852,7 @@ const Dashboard: React.FC = () => {
     </Card>
   );
 
-  const openNoticeDetail = async (notice: any) => {
+  const openNoticeDetail = useCallback(async (notice: any) => {
     setNoticePollError('');
     setNoticePollMessage('');
     setSelectedPollOptionId(null);
@@ -1870,7 +1874,36 @@ const Dashboard: React.FC = () => {
     } finally {
       setNoticeDetailLoading(false);
     }
-  };
+  }, [language]);
+
+  const noticeSessionKey = user?.id && user.tenant_id && user.company_id
+    ? `${user.tenant_id}:${user.company_id}:${user.id}`
+    : null;
+  useEffect(() => {
+    if (!noticeSessionKey) return;
+    try {
+      if (sessionStorage.getItem(LOGIN_NOTICE_PROMPT_KEY) === noticeSessionKey) return;
+    } catch {
+      // The prompt still works if session storage is unavailable.
+    }
+
+    let cancelled = false;
+    noticeService.getNotices({ unseen: true, limit: 1 }).then((result) => {
+      const notice = result?.success ? result.data?.[0] : null;
+      if (cancelled || !notice?.id) return;
+      try {
+        sessionStorage.setItem(LOGIN_NOTICE_PROMPT_KEY, noticeSessionKey);
+      } catch {
+        // Session storage only suppresses repeat prompts.
+      }
+      showLoginNotice(notice.title, () => { void openNoticeDetail(notice); }, {
+        titleKey: 'dashboard.unreadNotice',
+        confirmTextKey: 'dashboard.openNotice',
+        cancelTextKey: 'common.close',
+      });
+    }).catch(() => undefined);
+    return () => { cancelled = true; };
+  }, [noticeSessionKey, openNoticeDetail, showLoginNotice]);
 
   const handleDashboardVotePoll = async () => {
     if (!selectedNotice?.id || selectedPollOptionId == null) {
@@ -1910,6 +1943,11 @@ const Dashboard: React.FC = () => {
 
   return (
     <Box sx={mvsPageRootSx}>
+      <ConfirmDialog
+        {...loginNoticePrompt.dialogState}
+        onConfirm={loginNoticePrompt.handleConfirm}
+        onCancel={loginNoticePrompt.handleCancel}
+      />
       <MvsPageHeader
         title={t('dashboard.pageTitle')}
         description={t('dashboard.welcomeWork', { name: user?.username || t('dashboard.userFallback') })}

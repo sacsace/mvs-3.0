@@ -99,6 +99,7 @@ type TemplateRow = {
   frequency: string;
   default_priority?: string;
   default_due_day?: number | null;
+  annual_due_month?: number | null;
   requires_attachment?: boolean;
   requires_verification?: boolean;
   sort_order?: number;
@@ -109,7 +110,7 @@ type ClientRow = {
   customer_id: number;
   customer?: { id: number; name?: string; business_number?: string | null; status?: string };
   row_key?: string;
-  assignee_user_id?: number;
+  assignee_user_id?: number | null;
   assignee_label?: string;
   assignee_names?: string[];
   /** 이 담당자 행에서 편집 가능한 템플릿 id 목록 */
@@ -216,6 +217,7 @@ type TemplateForm = {
   frequency: string;
   default_priority: string;
   default_due_day: string;
+  annual_due_month: string;
   requires_attachment: boolean;
   requires_verification: boolean;
 };
@@ -239,6 +241,7 @@ const emptyForm = (): TemplateForm => ({
   frequency: 'MONTHLY',
   default_priority: 'medium',
   default_due_day: '',
+  annual_due_month: '',
   requires_attachment: false,
   requires_verification: false,
 });
@@ -259,7 +262,7 @@ function memberAvatarColor(userId: number) {
 }
 
 function assigneeBandKey(row: {
-  assignee_user_id?: number;
+  assignee_user_id?: number | null;
   assignee_label?: string;
   assignee_names?: string[];
 }) {
@@ -285,7 +288,7 @@ function resolveMemberAvatarSrc(avatarUrl?: string | null) {
 }
 
 const WorkRecurringBoardPage: React.FC<{ board: BoardProp }> = ({ board }) => {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const theme = useTheme();
   const navigate = useNavigate();
   const { dialogState, showConfirm, handleConfirm, handleCancel } = useConfirmDialog();
@@ -304,7 +307,6 @@ const WorkRecurringBoardPage: React.FC<{ board: BoardProp }> = ({ board }) => {
   const [checklistLoading, setChecklistLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [canManage, setCanManage] = useState(false);
-  const [overviewReady, setOverviewReady] = useState(false);
   const [boardCreatedById, setBoardCreatedById] = useState<number | null>(null);
   const [templates, setTemplates] = useState<TemplateRow[]>([]);
   const [clients, setClients] = useState<ClientRow[]>([]);
@@ -422,7 +424,6 @@ const WorkRecurringBoardPage: React.FC<{ board: BoardProp }> = ({ board }) => {
 
   const loadOverview = useCallback(async () => {
     setLoading(true);
-    setOverviewReady(false);
     try {
       const res = await workBoardService.getRecurringOverview(board.id);
       if (!res?.success) {
@@ -441,7 +442,6 @@ const WorkRecurringBoardPage: React.FC<{ board: BoardProp }> = ({ board }) => {
     } catch (e) {
       showErrorPopup(e, t('workBoards.title'));
     } finally {
-      setOverviewReady(true);
       setLoading(false);
     }
   }, [board.id, t, tr]);
@@ -457,69 +457,16 @@ const WorkRecurringBoardPage: React.FC<{ board: BoardProp }> = ({ board }) => {
       const data = res.data || {};
       if (typeof data.can_manage === 'boolean') setCanManage(data.can_manage);
 
-      const myId = Number(currentUser?.id || 0);
-      const myBoardRole = members.find(
-        (m) => Number(m.user?.id || m.user_id) === myId
-      )?.role;
-      /** 보드 Admin(owner)만 전체. audit 등 시스템 역할로는 열지 않음 */
-      const allowAllChecklist =
-        myBoardRole === 'owner' || String(currentUser?.role || '') === 'root';
-
-      let clientsRows: ClientRow[] = Array.isArray(data.clients) ? data.clients : [];
-      let instanceRows: InstanceRow[] = Array.isArray(data.instances) ? data.instances : [];
-
-      // 서버 스코프와 별개로 클라이언트에서 한 번 더 강제
-      if (!allowAllChecklist && myId > 0) {
-        clientsRows = clientsRows.filter((c) => Number(c.assignee_user_id) === myId);
-        const allowed = new Set<string>();
-        for (const c of clientsRows) {
-          const tids = Array.isArray(c.template_ids) ? c.template_ids : [];
-          for (const tid of tids) allowed.add(`${Number(c.customer_id)}:${Number(tid)}`);
-        }
-        // template_ids 없는 구응답 대비: 담당자 id만으로 인스턴스 필터
-        instanceRows = instanceRows.filter((inst) => {
-          const key = `${Number(inst.customer_id)}:${Number(inst.template_id)}`;
-          if (allowed.size > 0) return allowed.has(key);
-          return Number(inst.assigned_user_id) === myId;
-        });
-        let total = 0;
-        let completed = 0;
-        let inProgress = 0;
-        let pending = 0;
-        let overdue = 0;
-        let notApplicable = 0;
-        for (const inst of instanceRows) {
-          if (inst.status === 'NOT_APPLICABLE') notApplicable += 1;
-          else {
-            total += 1;
-            if (inst.status === 'COMPLETED' || inst.status === 'VERIFIED') completed += 1;
-            else if (inst.status === 'IN_PROGRESS') inProgress += 1;
-            else pending += 1;
-            if (inst.is_overdue) overdue += 1;
-          }
-        }
-        setSummary({
-          total,
-          completed,
-          in_progress: inProgress,
-          pending,
-          overdue,
-          not_applicable: notApplicable,
-          completion_rate: total > 0 ? Math.round((completed / total) * 1000) / 10 : 0,
-        });
-      } else {
-        setSummary(data.summary || null);
-      }
-
+      setSummary(data.summary || null);
       setChecklistTemplates(Array.isArray(data.templates) ? data.templates : []);
-      setChecklistClients(clientsRows);
-      setInstances(instanceRows);
+      setChecklistClients(Array.isArray(data.clients) ? data.clients : []);
+      setInstances(Array.isArray(data.instances) ? data.instances : []);
     } catch (e) {
       showErrorPopup(e, t('workBoards.title'));
     } finally {
       setChecklistLoading(false);
     }
-  }, [board.id, currentUser?.id, currentUser?.role, members, t, tr]);
+  }, [board.id, t, tr]);
 
   useEffect(() => {
     void loadOverview();
@@ -562,29 +509,11 @@ const WorkRecurringBoardPage: React.FC<{ board: BoardProp }> = ({ board }) => {
     );
   };
 
-  /** 체크리스트 전체 열람: 이 보드 owner(Admin)만. audit은 보드 멤버 역할 따름 */
-  const canViewAllChecklist = useMemo(() => {
-    if (currentUser?.role === 'root') return true;
-    const myId = Number(currentUser?.id || 0);
-    if (!myId || !overviewReady) return false;
-    const myMember = members.find(
-      (m) => Number(m.user?.id || m.user_id) === myId
-    );
-    return myMember?.role === 'owner';
-  }, [currentUser?.id, currentUser?.role, members, overviewReady]);
-
   const sortedChecklistClients = useMemo(() => {
-    const myId = Number(currentUser?.id || 0);
-    /** 보드 Admin만 전체. 일반 멤버는 본인 담당만. id 없으면 비움 */
-    const scoped = canViewAllChecklist
-      ? checklistClients
-      : !myId
-        ? []
-        : checklistClients.filter((c) => Number(c.assignee_user_id) === myId);
     const q = checklistSearchQuery.trim().toLowerCase();
     const filtered = !q
-      ? scoped
-      : scoped.filter((c) => {
+      ? checklistClients
+      : checklistClients.filter((c) => {
           const assignee = String(
             c.assignee_label ||
               (Array.isArray(c.assignee_names) ? c.assignee_names.join(' ') : '') ||
@@ -637,11 +566,9 @@ const WorkRecurringBoardPage: React.FC<{ board: BoardProp }> = ({ board }) => {
 
     return rows;
   }, [
-    canViewAllChecklist,
     checklistSearchQuery,
     checklistClients,
     checklistSort,
-    currentUser?.id,
     instanceMap,
   ]);
 
@@ -911,6 +838,7 @@ const WorkRecurringBoardPage: React.FC<{ board: BoardProp }> = ({ board }) => {
       frequency: row.frequency || 'MONTHLY',
       default_priority: row.default_priority || 'medium',
       default_due_day: row.default_due_day != null ? String(row.default_due_day) : '',
+      annual_due_month: row.annual_due_month == null ? '' : String(row.annual_due_month),
       requires_attachment: Boolean(row.requires_attachment),
       requires_verification: Boolean(row.requires_verification),
     });
@@ -924,6 +852,14 @@ const WorkRecurringBoardPage: React.FC<{ board: BoardProp }> = ({ board }) => {
       return;
     }
     if (saving) return;
+    const annualDueMonth = form.frequency === 'ANNUALLY' && form.annual_due_month
+      ? Number(form.annual_due_month)
+      : null;
+    const dueDay = form.default_due_day ? Number(form.default_due_day) : null;
+    if (annualDueMonth != null && (!dueDay || dueDay > new Date(2000, annualDueMonth, 0).getDate())) {
+      showErrorPopup(tr('errors.annualDueDateInvalid'), t('workBoards.title'));
+      return;
+    }
     setSaving(true);
     try {
       const payload = {
@@ -932,7 +868,8 @@ const WorkRecurringBoardPage: React.FC<{ board: BoardProp }> = ({ board }) => {
         category: form.category.trim() || null,
         frequency: form.frequency,
         default_priority: form.default_priority,
-        default_due_day: form.default_due_day ? Number(form.default_due_day) : null,
+        default_due_day: dueDay,
+        annual_due_month: annualDueMonth,
         requires_attachment: form.requires_attachment,
         requires_verification: form.requires_verification,
       };
@@ -2149,9 +2086,9 @@ const WorkRecurringBoardPage: React.FC<{ board: BoardProp }> = ({ board }) => {
                                   color: assigneeLabel ? 'text.primary' : 'text.disabled',
                                   fontSize: '0.75rem',
                                 }}
-                                title={assigneeLabel || tr('fields.none')}
+                                  title={assigneeLabel || tr('checklist.cellUnassigned')}
                               >
-                                {assigneeLabel || tr('fields.none')}
+                                  {assigneeLabel || tr('checklist.cellUnassigned')}
                               </TableCell>
                               {checklistTemplates.map((tpl) => {
                                 const owned =
@@ -2256,7 +2193,12 @@ const WorkRecurringBoardPage: React.FC<{ board: BoardProp }> = ({ board }) => {
                             <TableCell>{row.code || '—'}</TableCell>
                             <TableCell>{row.category || '—'}</TableCell>
                             <TableCell>{freqLabel(row.frequency)}</TableCell>
-                            <TableCell>{row.default_due_day ?? '—'}</TableCell>
+                            <TableCell>
+                              {row.frequency === 'ANNUALLY' && row.annual_due_month && row.default_due_day
+                                ? new Date(Date.UTC(2000, row.annual_due_month - 1, row.default_due_day))
+                                  .toLocaleDateString(i18n.language, { month: 'short', day: 'numeric', timeZone: 'UTC' })
+                                : row.default_due_day ?? '—'}
+                            </TableCell>
                             <TableCell>{row.requires_attachment ? 'Y' : '—'}</TableCell>
                             <TableCell>{row.requires_verification ? 'Y' : '—'}</TableCell>
                             <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>
@@ -2737,6 +2679,26 @@ const WorkRecurringBoardPage: React.FC<{ board: BoardProp }> = ({ board }) => {
                 </MenuItem>
               ))}
             </TextField>
+            {form.frequency === 'ANNUALLY' && (
+              <TextField
+                select
+                label={tr('fields.annualDueMonth')}
+                value={form.annual_due_month}
+                onChange={(e) => setForm((p) => ({ ...p, annual_due_month: e.target.value }))}
+                fullWidth
+                size="small"
+                {...mvsOutlinedLabelProps}
+                sx={{ ...mvsSearchFieldSx, ...mvsFilterFieldHeightSx }}
+              >
+                <MenuItem value="">{tr('fields.none')}</MenuItem>
+                {Array.from({ length: 12 }, (_, index) => (
+                  <MenuItem key={index + 1} value={String(index + 1)}>
+                    {new Date(Date.UTC(2000, index, 1))
+                      .toLocaleDateString(i18n.language, { month: 'long', timeZone: 'UTC' })}
+                  </MenuItem>
+                ))}
+              </TextField>
+            )}
             <TextField
               label={tr('fields.dueDay')}
               value={form.default_due_day}

@@ -286,6 +286,8 @@ export default {
       notices: 'Notices',
       more: 'More',
       noticeDetail: 'Notice Detail',
+      unreadNotice: 'Unread announcement',
+      openNotice: 'View announcement',
       accessDenied: 'You do not have permission to access this menu.',
       accessDeniedTitle: 'Access Denied',
       geoNotAvailable: 'Location is not available in this browser.',
@@ -2626,8 +2628,7 @@ export default {
             'Creates tasks only for clients with assignees × templates for this month. Existing rows are kept.',
           empty: 'No tasks for this month yet. Click “Generate Monthly Tasks”.',
           needSetup: 'Add clients and templates first.',
-          needAssignees:
-            'Only clients with assignees are listed. Assign every applicable task under “Task Assignments”.',
+          needAssignees: 'No assigned tasks to display for this month.',
           cellEmpty: '—',
           cellUnassigned: 'Unassigned',
           done: 'Done',
@@ -2673,6 +2674,7 @@ export default {
           category: 'Category',
           frequency: 'Frequency',
           dueDay: 'Due day',
+          annualDueMonth: 'Due month',
           priority: 'Priority',
           requiresAttachment: 'Attachment required',
           requiresVerification: 'Verification required',
@@ -2762,6 +2764,7 @@ export default {
           saveFailed: 'Save failed.',
           notApplicableForbidden: 'Only the owner or the assignee can mark this task as not applicable.',
           nameRequired: 'Enter a task name.',
+          annualDueDateInvalid: 'Enter a valid due day for the selected month.',
           clientsRequired: 'Select at least one client.'
         }
       },
@@ -2938,6 +2941,7 @@ export default {
         allCompanies: 'All companies',
         status: 'Status',
         allStatuses: 'All statuses',
+        planningAndInProgress: 'Planning and in progress',
         manager: 'Manager',
         allManagers: 'All managers'
       },

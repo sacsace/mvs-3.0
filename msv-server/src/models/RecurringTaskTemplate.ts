@@ -20,6 +20,7 @@ interface RecurringTaskTemplateAttributes {
   frequency: RecurringFrequency;
   default_priority: string;
   default_due_day?: number | null;
+  annual_due_month?: number | null;
   requires_attachment: boolean;
   requires_verification: boolean;
   sort_order: number;
@@ -39,6 +40,7 @@ type Creation = Optional<
   | 'frequency'
   | 'default_priority'
   | 'default_due_day'
+  | 'annual_due_month'
   | 'requires_attachment'
   | 'requires_verification'
   | 'sort_order'
@@ -64,6 +66,7 @@ class RecurringTaskTemplate
   public frequency!: RecurringFrequency;
   public default_priority!: string;
   public default_due_day?: number | null;
+  public annual_due_month?: number | null;
   public requires_attachment!: boolean;
   public requires_verification!: boolean;
   public sort_order!: number;
@@ -87,6 +90,7 @@ RecurringTaskTemplate.init(
     frequency: { type: DataTypes.STRING(20), allowNull: false, defaultValue: 'MONTHLY' },
     default_priority: { type: DataTypes.STRING(20), allowNull: false, defaultValue: 'medium' },
     default_due_day: { type: DataTypes.INTEGER, allowNull: true },
+    annual_due_month: { type: DataTypes.INTEGER, allowNull: true },
     requires_attachment: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: false },
     requires_verification: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: false },
     sort_order: { type: DataTypes.INTEGER, allowNull: false, defaultValue: 0 },

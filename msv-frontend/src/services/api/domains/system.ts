@@ -90,7 +90,10 @@ export const heresnowIntegrationService = {
 
 export const noticeService = {
   getNotices: async (params?: any) => {
-    const response = await api.get('/communication/notices', { params });
+    const response = await api.get('/communication/notices', {
+      params,
+      headers: params?.unseen ? { 'x-skip-error-popup': 'true' } : undefined,
+    });
     return response.data;
   },
 

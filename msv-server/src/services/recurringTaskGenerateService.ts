@@ -31,12 +31,12 @@ export function currentPeriod(): string {
   return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
 }
 
-export function frequencyAppliesToPeriod(frequency: string, month: number): boolean {
+export function frequencyAppliesToPeriod(frequency: string, month: number, annualDueMonth?: number | null): boolean {
   const f = normalizeFrequency(frequency);
   if (f === 'MONTHLY' || f === 'CUSTOM') return true;
   if (f === 'QUARTERLY') return [3, 6, 9, 12].includes(month);
   if (f === 'HALF_YEARLY') return [3, 9].includes(month);
-  if (f === 'ANNUALLY') return month === 3;
+  if (f === 'ANNUALLY') return month === (annualDueMonth ?? 3);
   return true;
 }
 
@@ -47,11 +47,11 @@ function periodBounds(year: number, month: number): { start: string; end: string
   return { start, end };
 }
 
-function computeDueDate(year: number, month: number, dueDay?: number | null): string {
+export function computeDueDate(year: number, month: number, dueDay?: number | null, inPeriod = false): string {
   const bounds = periodBounds(year, month);
   if (!dueDay || dueDay < 1) return bounds.end;
   let dueYear = year;
-  let dueMonth = month + 1;
+  let dueMonth = inPeriod ? month : month + 1;
   if (dueMonth > 12) {
     dueMonth = 1;
     dueYear += 1;
@@ -99,7 +99,7 @@ export async function generateRecurringInstancesForBoard(
     };
   }
 
-  const applicable = templates.filter((t) => frequencyAppliesToPeriod(String(t.frequency), month));
+  const applicable = templates.filter((t) => frequencyAppliesToPeriod(String(t.frequency), month, t.annual_due_month));
   if (applicable.length === 0) {
     return {
       board_id: board.id,
@@ -137,12 +137,12 @@ export async function generateRecurringInstancesForBoard(
       }
 
       const assignment = assignmentMap.get(`${client.customer_id}:${template.id}`);
-      /** 담당 미지정 고객사×템플릿은 체크리스트에 안 나오므로 생성도 건너뜀 */
+      // 인스턴스 생성에는 담당 배정이 필요하다.
       if (!assignment?.assigned_user_id) {
         skipped += 1;
         continue;
       }
-      const dueDate = computeDueDate(year, month, template.default_due_day);
+      const dueDate = computeDueDate(year, month, template.default_due_day, template.frequency === 'ANNUALLY' && template.annual_due_month != null);
 
       if (existing && existing.deleted_at) {
         await existing.restore();

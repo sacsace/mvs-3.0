@@ -1,7 +1,7 @@
 import { Request, Response } from 'express';
 import { RequestWithUser } from '../types';
 import { Notice, NoticePoll, NoticeView, User } from '../models';
-import { Op } from 'sequelize';
+import { Op, literal } from 'sequelize';
 import {
   createPollForNotice,
   getAnonymousPollForNotice,
@@ -42,6 +42,28 @@ export const getNotices = async (req: RequestWithUser, res: Response) => {
       whereClause.status = status;
     }
 
+    const unseenOnly = req.query.unseen === 'true';
+    if (unseenOnly) {
+      const userId = Number(req.user.id);
+      if (!Number.isSafeInteger(userId) || userId <= 0) {
+        return res.status(400).json({ success: false, message: '사용자 정보가 올바르지 않습니다.' });
+      }
+      const now = new Date();
+      const audiences = ['all', 'employees'];
+      if (['root', 'admin', 'manager'].includes(req.user.role)) audiences.push('managers');
+      whereClause.status = 'published';
+      whereClause.is_public = true;
+      whereClause.target_audience = { [Op.in]: audiences };
+      whereClause[Op.and] = [
+        { [Op.or]: [{ expires_at: null }, { expires_at: { [Op.gt]: now } }] },
+        { [Op.or]: [{ published_at: null }, { published_at: { [Op.lte]: now } }] },
+        literal(`NOT EXISTS (
+          SELECT 1 FROM notice_views AS viewed
+          WHERE viewed.notice_id = "Notice"."id" AND viewed.user_id = ${userId}
+        )`),
+      ];
+    }
+
     const notices = await (Notice as any).findAndCountAll({
       where: whereClause,
       include: [
@@ -60,7 +82,9 @@ export const getNotices = async (req: RequestWithUser, res: Response) => {
       ],
       limit: Number(limit),
       offset: (Number(page) - 1) * Number(limit),
-      order: [['created_at', 'DESC']]
+      order: unseenOnly
+        ? [[literal('COALESCE("Notice"."published_at", "Notice"."created_at")'), 'DESC'], ['id', 'DESC']]
+        : [['created_at', 'DESC']]
     });
 
     const formattedNotices = notices.rows.map((notice: any) => ({

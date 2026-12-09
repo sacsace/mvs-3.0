@@ -335,6 +335,7 @@ export const workBoardService = {
       frequency?: string;
       default_priority?: string;
       default_due_day?: number | null;
+      annual_due_month?: number | null;
       requires_attachment?: boolean;
       requires_verification?: boolean;
     }
