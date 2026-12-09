@@ -30,8 +30,11 @@ export async function registerExpensePartner(
   const accountNumber = read('accountNumber', 50).replace(/\s/g, '');
   const ifsc = read('ifsc', 50).toUpperCase();
   const email = read('partnerEmail', 255);
-  if (!name || name.length > 200 || !accountHolder || !bankName || !/^\d+$/.test(accountNumber) || !ifsc) {
-    throw new ExpensePartnerRegistrationError(400, '신규 협력업체명과 입금 계좌 정보를 모두 입력하세요.');
+  if (!name || name.length > 200) {
+    throw new ExpensePartnerRegistrationError(400, '신규 협력업체명을 입력하세요.');
+  }
+  if (accountNumber && !/^\d+$/.test(accountNumber)) {
+    throw new ExpensePartnerRegistrationError(400, '계좌 번호는 숫자로 입력하세요.');
   }
   if ((gstin && !isPlausibleGstin(gstin)) || (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))) {
     throw new ExpensePartnerRegistrationError(400, '협력업체 GST 번호 또는 이메일을 확인하세요.');
@@ -73,10 +76,10 @@ export async function registerExpensePartner(
     phone: read('partnerPhone', 50) || undefined,
     email,
     address: read('partnerAddress', 10000) || undefined,
-    account_holder: accountHolder,
-    bank_name: bankName,
-    account_number: accountNumber,
-    bank_ifsc: ifsc,
+    account_holder: accountHolder || undefined,
+    bank_name: bankName || undefined,
+    account_number: accountNumber || undefined,
+    bank_ifsc: ifsc || undefined,
   }, { transaction });
   if (gstin) {
     await PartnerGstNumber.create({ partner_id: partner.id, gst_number: gstin }, { transaction });

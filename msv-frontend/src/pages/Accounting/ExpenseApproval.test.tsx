@@ -137,27 +137,22 @@ test('calculates each item at its own TDS rate and deducts the sum once', async 
   expect(screen.queryByRole('checkbox', { name: 'expenseApproval.voucher.tdsSelectedOnly' })).not.toBeInTheDocument();
 });
 
-test('requires all four payout account fields when submitting a general voucher', async () => {
+test('accepts blank payout fields and proceeds to approver validation', async () => {
   (companyService.getCompanies as jest.Mock).mockResolvedValue([{ id: 20, name: 'Minsub Ventures' }]);
   (accountingService.getExpenseReports as jest.Mock).mockResolvedValue({ success: true, data: [] });
 
   render(<MemoryRouter><ExpenseApproval /></MemoryRouter>);
   fireEvent.click(await screen.findByRole('button', { name: 'expenseApproval.actions.requestExpense' }));
   fireEvent.change(screen.getByLabelText(/voucher\.labelTitle/), { target: { value: 'Vendor payment' } });
-  for (const [label, value] of [
-    ['AccountHolder', 'Vendor'],
-    ['BankName', 'Bank'],
-    ['AccountNumber', '123456789'],
-    ['Ifsc', ''],
-  ]) {
+  for (const label of ['AccountHolder', 'BankName', 'AccountNumber', 'Ifsc']) {
     const input = screen.getByLabelText(new RegExp(`voucher\\.label${label}`));
-    expect(input).toBeRequired();
-    fireEvent.change(input, { target: { value } });
+    expect(input).not.toBeRequired();
+    expect(input).toHaveValue('');
   }
   const submit = screen.getByRole('button', { name: 'expenseApproval.voucher.create' });
   await waitFor(() => expect(submit).toBeEnabled());
   fireEvent.click(submit);
-  expect(await screen.findByText('expenseApproval.errors.payoutAccountRequired')).toBeInTheDocument();
+  expect(await screen.findByText('expenseApproval.errors.approverRequired')).toBeInTheDocument();
 });
 
 test('warns about a duplicate vendor name or GST number before submitting', async () => {

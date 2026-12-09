@@ -4772,12 +4772,6 @@ const ExpenseApproval: React.FC = () => {
       setError(t('expenseApproval.errors.requiredTitlePurpose'));
       return;
     }
-    if (voucherData.formType === 'general' &&
-        ![voucherData.acHolder, voucherData.bank, voucherData.accountNumber, voucherData.ifsc]
-          .every((value) => String(value ?? '').trim())) {
-      setError(t('expenseApproval.errors.payoutAccountRequired'));
-      return;
-    }
     if (voucherData.formType === 'salary_advance' &&
         !(Number(voucherData.salaryAdvanceMonthly) > 0 && Number(voucherData.salaryAdvanceMonthly) <= totalAmount)) {
       setError(i18n.language.startsWith('ko') ? '급여 가불의 월 차감액은 0보다 크고 결의 금액 이하여야 합니다.' : 'The monthly installment must be positive and cannot exceed the advance amount.');
@@ -7847,7 +7841,6 @@ const ExpenseApproval: React.FC = () => {
               }}>
                   <TextField
                   label={t('expenseApproval.voucher.labelAccountHolder')}
-                    required={useGeneralVendorLayout}
                     value={voucherData.acHolder}
                     onChange={(e) => setVoucherData({ ...voucherData, acHolder: e.target.value })}
                     fullWidth
@@ -7856,7 +7849,6 @@ const ExpenseApproval: React.FC = () => {
                   />
                   <TextField
                   label={t('expenseApproval.voucher.labelBankName')}
-                    required={useGeneralVendorLayout}
                     value={voucherData.bank}
                     onChange={(e) => setVoucherData({ ...voucherData, bank: e.target.value })}
                     fullWidth
@@ -7866,7 +7858,6 @@ const ExpenseApproval: React.FC = () => {
                   />
                   <TextField
                   label={t('expenseApproval.voucher.labelAccountNumber')}
-                    required={useGeneralVendorLayout}
                     value={formatBankAccountDisplay(voucherData.accountNumber)}
                     onChange={(e) => {
                       warnDigitsOnlyField(e.target.value, 'expenseApproval.voucher.labelAccountNumber');
@@ -7882,7 +7873,6 @@ const ExpenseApproval: React.FC = () => {
                   />
                   <TextField
                   label={t('expenseApproval.voucher.labelIfsc')}
-                    required={useGeneralVendorLayout}
                     value={voucherData.ifsc}
                     onChange={(e) =>
                       setVoucherData({ ...voucherData, ifsc: normalizeIfsc(e.target.value) })
@@ -7906,9 +7896,6 @@ const ExpenseApproval: React.FC = () => {
                     {t('expenseApproval.voucher.vendorHelpTitle')}
                   </Typography>
                   <Box component="ul" sx={{ m: 0, pl: 2.25, display: 'grid', gap: 0.75, color: 'text.secondary' }}>
-                    <Typography component="li" variant="body2" sx={{ color: 'error.main', fontWeight: 600 }}>
-                      {t('expenseApproval.voucher.vendorHelpAccountNumberRequired')}
-                    </Typography>
                     <Typography component="li" variant="body2">
                       {t('expenseApproval.voucher.vendorHelpAutofill')}
                     </Typography>

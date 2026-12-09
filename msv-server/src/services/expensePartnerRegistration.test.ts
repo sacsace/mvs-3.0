@@ -45,3 +45,15 @@ test('rejects a duplicate GSTIN without creating a vendor', async () => {
   await expect(registerExpensePartner(vendor, 1, 20, transaction)).rejects.toMatchObject({ status: 409 });
   expect(Partner.create).not.toHaveBeenCalled();
 });
+
+test('registers a vendor with no payout account details', async () => {
+  (Partner.findAll as jest.Mock).mockResolvedValue([]);
+  (Partner.create as jest.Mock).mockResolvedValue({ id: 43 });
+
+  await expect(registerExpensePartner({ newPartnerName: 'Example Vendor' }, 1, 20, transaction))
+    .resolves.toEqual({ id: 43 });
+  expect(Partner.create).toHaveBeenCalledWith(expect.objectContaining({
+    company_name: 'Example Vendor', account_holder: undefined, bank_name: undefined,
+    account_number: undefined, bank_ifsc: undefined,
+  }), { transaction });
+});
