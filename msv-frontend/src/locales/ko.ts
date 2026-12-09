@@ -5579,6 +5579,8 @@ export default {
         attachDepositProof: '입금 확인증 첨부 (필수)',
         recordReturn: '반환 등록',
         receiptFormats: 'PDF, JPG, PNG · 최대 5MB',
+        previewReceipt: '증빙 미리보기',
+        pasteReceiptHint: '이미지를 복사한 뒤 이 안내 또는 입력란을 클릭하고 Ctrl+V를 누르면 증빙이 첨부됩니다.',
         receiptTooLarge: '증빙 파일은 5MB까지 첨부할 수 있습니다.',
         receiptMissing: '첨부 없음',
         downloadReceipt: '다운로드',

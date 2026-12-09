@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { accountingService } from '../../services/api';
 import PettyCashLedger from './PettyCashLedger';
 
@@ -10,8 +10,25 @@ jest.mock('react-i18next', () => {
   return { useTranslation: () => ({ t, i18n: { language: 'en-IN' } }) };
 });
 
+test('distinguishes a failed ledger request from an empty ledger after retry', async () => {
+  (accountingService.getPettyCashLedger as jest.Mock)
+    .mockRejectedValueOnce(new Error('Request failed'))
+    .mockResolvedValueOnce({ balance: 0, entries: [] });
+  render(<PettyCashLedger companyId={1} canRecord today="2026-12-06"
+    onRequestFunds={jest.fn()} onOpenVoucher={jest.fn()} />);
+
+  expect(await screen.findByRole('alert')).toHaveTextContent('loadFailed');
+  fireEvent.click(screen.getByRole('button', { name: 'retry' }));
+  expect(await screen.findByRole('status')).toHaveTextContent('empty');
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'requestFunds' })).toBeEnabled();
+});
+
 test('blocks spending above the balance and records a return with deposit proof', async () => {
   const originalCrypto = Object.getOwnPropertyDescriptor(window, 'crypto');
+  const { createObjectURL, revokeObjectURL } = URL;
+  URL.createObjectURL = jest.fn(() => 'blob:receipt');
+  URL.revokeObjectURL = jest.fn();
   Object.defineProperty(window, 'crypto', {
     configurable: true,
     value: { getRandomValues: (bytes: Uint8Array) => bytes.fill(1) },
@@ -38,15 +55,29 @@ test('blocks spending above the balance and records a return with deposit proof'
     fireEvent.click(screen.getByRole('button', { name: 'returnBalance' }));
     fireEvent.change(screen.getByRole('spinbutton', { name: 'amount' }), { target: { value: '100' } });
     expect(screen.getByRole('button', { name: 'recordReturn' })).toBeDisabled();
-    attachProof('attachDepositProof');
+    const image = new File(['image'], 'deposit.png', { type: 'image/png' });
+    fireEvent.paste(screen.getByText('pasteReceiptHint'), {
+      clipboardData: {
+        files: [],
+        items: [{ kind: 'file', type: 'image/png', getAsFile: () => image }],
+      },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /deposit\.png.*previewReceipt/ }));
+    expect(screen.getByRole('dialog', { name: 'previewReceipt' })).toBeInTheDocument();
+    expect(screen.getByRole('img', { name: 'deposit.png' })).toHaveAttribute('src', 'blob:receipt');
+    fireEvent.click(screen.getByRole('button', { name: 'close' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     fireEvent.click(screen.getByRole('button', { name: 'recordReturn' }));
 
     expect(await screen.findByText('return')).toBeInTheDocument();
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:receipt');
     expect(screen.getByRole('button', { name: 'downloadReceipt' })).toBeInTheDocument();
     expect(accountingService.addPettyCashExpense).toHaveBeenCalledWith(1, expect.objectContaining({
-      kind: 'return', amount: 100, receipt: proof,
+      kind: 'return', amount: 100, receipt: image,
     }));
   } finally {
+    URL.createObjectURL = createObjectURL;
+    URL.revokeObjectURL = revokeObjectURL;
     if (originalCrypto) Object.defineProperty(window, 'crypto', originalCrypto);
     else Reflect.deleteProperty(window, 'crypto');
   }

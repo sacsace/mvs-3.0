@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   Alert, Box, Button, Card, CardContent, Dialog, DialogActions, DialogContent, DialogTitle, LinearProgress,
-  Stack, Table, TableBody, TableCell, TableContainer, TableHead, TablePagination, TableRow, TextField, Typography,
+  Stack, Table, TableBody, TableCell, TableContainer, TableHead, TablePagination, TableRow, TextField, Typography, useTheme,
 } from '@mui/material';
 import { useTranslation } from 'react-i18next';
 import { accountingService } from '../../services/api';
+import { getMvsDialogPaperSx } from '../../components/Common/mvsDialogShell';
 import QRCode from 'qrcode';
 
 type Ledger = Awaited<ReturnType<typeof accountingService.getPettyCashLedger>>;
@@ -41,6 +42,7 @@ export default function PettyCashLedger({ companyId, canRecord, today, onRequest
   onOpenVoucher: (id: number) => void;
 }) {
   const { t, i18n } = useTranslation();
+  const theme = useTheme();
   const label = (name: string) => t(`expenseApproval.pettyCash.${name}`);
   const [ledger, setLedger] = useState<Ledger | null>(null);
   const [kind, setKind] = useState<'expense' | 'return'>('expense');
@@ -48,6 +50,8 @@ export default function PettyCashLedger({ companyId, canRecord, today, onRequest
   const [description, setDescription] = useState('');
   const [amount, setAmount] = useState('');
   const [receipt, setReceipt] = useState<File | null>(null);
+  const [imagePreview, setImagePreview] = useState<{ file: File; url: string } | null>(null);
+  const [previewOpen, setPreviewOpen] = useState(false);
   const [receiptUploadId, setReceiptUploadId] = useState<string>();
   const [qrUpload, setQrUpload] = useState<{ id: string; url: string; image: string } | null>(null);
   const [qrLoading, setQrLoading] = useState(false);
@@ -63,6 +67,19 @@ export default function PettyCashLedger({ companyId, canRecord, today, onRequest
   const returning = kind === 'return';
   const exceedsBalance = ledger !== null && Number(amount) > 0 &&
     Math.round(Number(amount) * 100) > Math.round(ledger.balance * 100);
+  const previewUrl = imagePreview && imagePreview.file === receipt ? imagePreview.url : undefined;
+
+  useEffect(() => {
+    setPreviewOpen(false);
+    if (!receipt || !(receipt.type === 'image/png' || receipt.type === 'image/jpeg' ||
+      (!receipt.type && /\.(png|jpe?g)$/i.test(receipt.name)))) {
+      setImagePreview(null);
+      return;
+    }
+    const url = URL.createObjectURL(receipt);
+    setImagePreview({ file: receipt, url });
+    return () => URL.revokeObjectURL(url);
+  }, [receipt]);
 
   useEffect(() => {
     let cancelled = false;
@@ -103,6 +120,13 @@ export default function PettyCashLedger({ companyId, canRecord, today, onRequest
     timer = window.setTimeout(check, 1000);
     return () => { stopped = true; window.clearTimeout(timer); };
   }, [companyId, qrUpload, t]);
+
+  const attachReceipt = (file: File) => {
+    const tooLarge = file.size > 5 * 1024 * 1024;
+    setReceiptUploadId(undefined);
+    setError(tooLarge ? label('receiptTooLarge') : '');
+    setReceipt(tooLarge ? null : file);
+  };
 
   const openQrUpload = async () => {
     setQrLoading(true);
@@ -233,7 +257,12 @@ export default function PettyCashLedger({ companyId, canRecord, today, onRequest
               </Alert>
             )}
             {!ledger && !error && <LinearProgress />}
-            {ledger && (
+            {ledger?.entries.length === 0 && (
+              <Typography role="status" variant="body2" color="text.secondary">
+                {label('empty')}
+              </Typography>
+            )}
+            {ledger && ledger.entries.length > 0 && (
               <>
                 <Stack spacing={0.75} sx={{ p: 2, bgcolor: 'action.hover', borderRadius: 1 }}>
                   <Typography variant="h6" color="error.main"
@@ -244,7 +273,16 @@ export default function PettyCashLedger({ companyId, canRecord, today, onRequest
                   {!exceedsBalance && <Typography variant="body2" color="text.secondary">{label('shortfallHint')}</Typography>}
                 </Stack>
                 {canRecord && (
-                  <Stack component="form" onSubmit={addEntry} spacing={1.5}>
+                  <Stack component="form" onSubmit={addEntry} spacing={1.5} onPaste={event => {
+                    if (saving || qrLoading || qrUpload) return;
+                    const isSupportedImage = (type: string) => type === 'image/png' || type === 'image/jpeg';
+                    const clipboard = event.clipboardData;
+                    const image = Array.from(clipboard.files).find(file => isSupportedImage(file.type)) ??
+                      Array.from(clipboard.items).find(item => item.kind === 'file' && isSupportedImage(item.type))?.getAsFile();
+                    if (!image) return;
+                    event.preventDefault();
+                    attachReceipt(image);
+                  }}>
                     {returning && <Alert severity="info">{label('returnHint')}</Alert>}
                     {exceedsBalance && <Alert severity="warning">{label(returning ? 'returnExceedsBalance' : 'shortfallHint')}</Alert>}
                     <Stack spacing={1.5} direction={{ xs: 'column', sm: 'row' }}>
@@ -268,21 +306,34 @@ export default function PettyCashLedger({ companyId, canRecord, today, onRequest
                           onChange={event => {
                             const file = event.target.files?.[0];
                             event.target.value = '';
-                            if (!file) return;
-                            setReceiptUploadId(undefined);
-                            setError(file.size > 5 * 1024 * 1024 ? label('receiptTooLarge') : '');
-                            setReceipt(file.size > 5 * 1024 * 1024 ? null : file);
+                            if (file) attachReceipt(file);
                           }} />
                       </Button>
                       <Button variant="outlined" disabled={saving || qrLoading} onClick={() => void openQrUpload()} sx={{ flexShrink: 0 }}>
                         {label('qrUpload')}
                       </Button>
-                      <Typography variant="caption" sx={{ flex: 1, overflowWrap: 'anywhere' }}>
-                        {receipt?.name || label(receiptUploadId ? 'qrReceiptReady' : 'receiptFormats')}
-                      </Typography>
+                      <Box sx={{ flex: 1, minWidth: 0 }}>
+                        {previewUrl ? (
+                          <Button type="button" variant="outlined" onClick={() => setPreviewOpen(true)} aria-haspopup="dialog"
+                            sx={{ gap: 1, maxWidth: '100%' }}>
+                            <Box component="img" src={previewUrl} alt=""
+                              sx={{ width: 32, height: '1.4em', objectFit: 'contain', flexShrink: 0 }} />
+                            <Box component="span" sx={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                              {receipt?.name} · {label('previewReceipt')}
+                            </Box>
+                          </Button>
+                        ) : (
+                          <Typography variant="caption" sx={{ overflowWrap: 'anywhere' }}>
+                            {receipt?.name || label(receiptUploadId ? 'qrReceiptReady' : 'receiptFormats')}
+                          </Typography>
+                        )}
+                      </Box>
                       <Button type="submit" variant="contained" disabled={saving || exceedsBalance || (!receipt && !receiptUploadId)}
                         sx={{ flexShrink: 0 }}>{label(returning ? 'recordReturn' : 'addExpense')}</Button>
                     </Stack>
+                    <Typography variant="caption" color="error.main" tabIndex={0}>
+                      {label('pasteReceiptHint')}
+                    </Typography>
                   </Stack>
                 )}
               </>
@@ -290,7 +341,7 @@ export default function PettyCashLedger({ companyId, canRecord, today, onRequest
           </Stack>
         </CardContent>
       </Card>
-      {ledger && (
+      {ledger && ledger.entries.length > 0 && (
         <Card variant="outlined" component="section" aria-labelledby="petty-cash-history-title" sx={{ minWidth: 0 }}>
           <CardContent>
             <Stack spacing={2}>
@@ -368,6 +419,17 @@ export default function PettyCashLedger({ companyId, canRecord, today, onRequest
           </CardContent>
         </Card>
       )}
+        {previewUrl && (
+          <Dialog open={previewOpen} onClose={() => setPreviewOpen(false)} fullWidth maxWidth="md"
+            slotProps={{ paper: { sx: getMvsDialogPaperSx(theme) } }} aria-labelledby="petty-cash-preview-title">
+            <DialogTitle id="petty-cash-preview-title">{label('previewReceipt')}</DialogTitle>
+            <DialogContent dividers>
+              <Box component="img" src={previewUrl} alt={receipt?.name}
+                sx={{ display: 'block', maxWidth: '100%', maxHeight: '65vh', mx: 'auto', objectFit: 'contain' }} />
+            </DialogContent>
+            <DialogActions><Button onClick={() => setPreviewOpen(false)}>{label('close')}</Button></DialogActions>
+          </Dialog>
+        )}
         {qrUpload && (
           <Dialog open onClose={() => setQrUpload(null)} aria-labelledby="petty-cash-qr-title">
             <DialogTitle id="petty-cash-qr-title">{label('qrUpload')}</DialogTitle>

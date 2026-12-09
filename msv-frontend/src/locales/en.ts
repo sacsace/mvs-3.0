@@ -5453,6 +5453,8 @@ export default {
         attachDepositProof: 'Attach proof of deposit (required)',
         recordReturn: 'Record return',
         receiptFormats: 'PDF, JPG, PNG · up to 5 MB',
+        previewReceipt: 'Preview attachment',
+        pasteReceiptHint: 'Copy an image, then click here or in a field and press Ctrl+V to attach it.',
         receiptTooLarge: 'The receipt must be 5 MB or smaller.',
         receiptMissing: 'No attachment',
         downloadReceipt: 'Download',
