@@ -622,9 +622,7 @@ export const bulkGeneratePayrolls = async (req: RequestWithUser, res: Response) 
           pr.unpaidLeave != null
             ? pr.unpaidLeave
             : att.absentDays;
-        const daysWorkedVal = isFixedRest
-          ? Math.max(0, bounds.daysInMonth - unpaidForNonDaily)
-          : pr.effectiveDaysWorked;
+        const daysWorkedVal = pr.effectiveDaysWorked;
         const unpaidLeaveVal = isDaily
           ? Math.max(0, bounds.daysInMonth - daysWorkedVal)
           : unpaidForNonDaily;

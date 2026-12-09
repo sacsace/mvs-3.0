@@ -1,4 +1,5 @@
 import { useEffect } from 'react';
+import { isTaxIdentifierInput } from '../../utils/taxIdentifiers';
 import {
   setNativeInputValue,
   shouldApplyProperCaseToInput,
@@ -11,9 +12,22 @@ import {
  */
 export default function InputProperCaseListener() {
   useEffect(() => {
+    const onFocusIn = (event: FocusEvent) => {
+      const input = event.target;
+      if (input instanceof HTMLInputElement && isTaxIdentifierInput(input)) {
+        input.style.textTransform = 'uppercase';
+      }
+    };
     const onFocusOut = (event: FocusEvent) => {
       const target = event.target;
       if (!(target instanceof HTMLInputElement) && !(target instanceof HTMLTextAreaElement)) {
+        return;
+      }
+      if (target instanceof HTMLInputElement && isTaxIdentifierInput(target)) {
+        const next = target.value.toUpperCase();
+        if (!target.disabled && !target.readOnly && next !== target.value) {
+          setNativeInputValue(target, next);
+        }
         return;
       }
       if (!shouldApplyProperCaseToInput(target)) return;
@@ -22,8 +36,12 @@ export default function InputProperCaseListener() {
       setNativeInputValue(target, next);
     };
 
+    document.addEventListener('focusin', onFocusIn, true);
     document.addEventListener('focusout', onFocusOut, true);
-    return () => document.removeEventListener('focusout', onFocusOut, true);
+    return () => {
+      document.removeEventListener('focusin', onFocusIn, true);
+      document.removeEventListener('focusout', onFocusOut, true);
+    };
   }, []);
 
   return null;

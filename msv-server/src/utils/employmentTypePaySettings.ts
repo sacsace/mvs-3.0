@@ -198,14 +198,8 @@ function rupee(n: number): number {
   return Math.round(Math.max(0, Number(n) || 0));
 }
 
-/**
- * 서비스 직군(Fixed Rest-Day):
- * - 표시 근무일 = 달력일 − 무급휴가 (다른 직군과 동일)
- * - 지급일 = 근무일 + 정기 휴무일(기본 4일) 항상 가산
- *   · 무급 4·근무 26 → 지급일 30 → 월급 전액
- *   · 무급 0·근무 30 → 지급일 34 → 월급 + 4일분
- *   · 무급 5·근무 25 → 지급일 29 → 1일 감액
- */
+const SERVICE_PAY_BASE_DAYS = 26;
+
 export function computeFixedRestPayDays(
   calendarDaysInMonth: number,
   unpaidLeave: number,
@@ -219,14 +213,13 @@ export function computeFixedRestPayDays(
 } {
   const cd = Math.max(1, calendarDaysInMonth);
   const restDays = normalizeFixedRestDays(fixedRestDays, DEFAULT_FIXED_REST_DAYS);
-  const unpaid = Math.min(Math.max(0, Number(unpaidLeave) || 0), cd);
-  const daysWorked = Math.max(0, cd - unpaid);
-  const extraPaidDays = restDays;
+  const unpaid = Math.min(Math.round(Math.max(0, Number(unpaidLeave) || 0) * 10) / 10, cd);
+  const daysWorked = Math.max(0, Math.round((cd - unpaid) * 10) / 10);
   return {
     daysWorked,
     unpaidLeave: unpaid,
-    extraPaidDays,
-    payDays: daysWorked + extraPaidDays,
+    extraPaidDays: 0,
+    payDays: daysWorked,
     fixedRestDays: restDays,
   };
 }
@@ -247,8 +240,7 @@ export type EmploymentPaySumResult = {
  * 근무형태 급여 옵션에 따른 Sum Total / 기본분 / 유효 근무일.
  * - daily: 급여=일당 → 일당×유효일 + OT + 상여
  * - monthly: 급여=월급 → (비례 시) 월급×근무일/달력일 + OT + 상여
- * - fixed_rest_monthly: 근무일=달력−무급(표시 동일). 지급일=근무일+정기휴무(기본 4).
- *   지급액 = 월급 × (근무일+정기휴무) ÷ 달력일 + OT + 상여
+ * - fixed_rest_monthly: 월급 × 근무일 ÷ 26 + OT + 상여
  *
  * @param unpaidLeaveFromAttendance 무급/결근 일수 (fixed_rest 시 사용, 생략 시 근태로 추정)
  */
@@ -281,18 +273,16 @@ export function computeEmploymentPaySumTotal(
     }
 
     const fr = computeFixedRestPayDays(cd, unpaid, restDays);
-    const dailyRate = amount / cd;
-    const restDayExtraPay = rupee(dailyRate * fr.extraPaidDays);
-    const proratedBasic = rupee((amount * fr.payDays) / cd);
+    const proratedBasic = Math.floor((amount * fr.payDays) / SERVICE_PAY_BASE_DAYS);
 
     return {
-      sumTotal: rupee(proratedBasic + ot + bon),
+      sumTotal: Math.floor(proratedBasic + ot + bon),
       proratedBasic,
       effectiveDaysWorked: fr.daysWorked,
       unpaidLeave: fr.unpaidLeave,
       fixedRestDays: fr.fixedRestDays,
       extraWorkingDays: fr.extraPaidDays,
-      restDayExtraPay,
+      restDayExtraPay: 0,
       payDays: fr.payDays,
     };
   }

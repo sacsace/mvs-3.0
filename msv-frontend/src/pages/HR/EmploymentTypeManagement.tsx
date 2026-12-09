@@ -21,6 +21,7 @@ import { useTheme } from '@mui/material/styles';
 import { Save as SaveIcon } from '@mui/icons-material';
 import { useTranslation } from 'react-i18next';
 import { payrollService } from '../../services/api';
+import { SERVICE_PAY_BASE_DAYS } from './payroll/payrollGridUtils';
 import {
   mvsBodyCardSx,
   mvsBodyListTableSx,
@@ -299,7 +300,7 @@ export const EmploymentTypeManagementPanel: React.FC<{
                     <TableCell>{t('employmentTypeManagement.colSalaryBasis')}</TableCell>
                     <TableCell>{t('employmentTypeManagement.colNoAttendance')}</TableCell>
                     <TableCell>{t('employmentTypeManagement.colProrate')}</TableCell>
-                    <TableCell>{t('employmentTypeManagement.colFixedRestDays')}</TableCell>
+                    <TableCell>{t('employmentTypeManagement.colServiceBaseDays')}</TableCell>
                   </TableRow>
                 </TableHead>
                 <TableBody sx={bodySx}>
@@ -402,27 +403,7 @@ export const EmploymentTypeManagementPanel: React.FC<{
                             sx={{ m: 0, '& .MuiFormControlLabel-label': { fontSize: '0.8125rem' } }}
                           />
                         </TableCell>
-                        <TableCell sx={{ minWidth: 100 }}>
-                          <TextField
-                            type="number"
-                            size="small"
-                            fullWidth
-                            disabled={!canEdit || !isFixedRest}
-                            value={row.fixedRestDays}
-                            inputProps={{ min: 0, max: 15, step: 1 }}
-                            onChange={(e) => {
-                              const n = Math.floor(Number(e.target.value));
-                              patchRow(row.code, {
-                                fixedRestDays:
-                                  Number.isFinite(n) && n >= 0 && n <= 15
-                                    ? n
-                                    : DEFAULT_FIXED_REST_DAYS,
-                              });
-                            }}
-                            sx={FIELD_SX}
-                            {...mvsOutlinedLabelProps}
-                          />
-                        </TableCell>
+                        <TableCell>{isFixedRest ? SERVICE_PAY_BASE_DAYS : '—'}</TableCell>
                       </TableRow>
                     );
                   })}

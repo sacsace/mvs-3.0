@@ -112,6 +112,7 @@ import {
 import { buildDocumentDownloadFilename } from '../../utils/pdf';
 import { normalizePartnerCompanyName } from '../../utils/partnerCompanyName';
 import { formatEnglishSentenceLabel } from '../../utils/textCase';
+import { uppercaseTaxIdentifiers } from '../../utils/taxIdentifiers';
 import {
   formatBankAccountDisplay,
   formatPhoneDisplay,
@@ -2898,6 +2899,7 @@ const ExpenseApproval: React.FC = () => {
     if (typeof value === 'string') {
       try {
         parsed = JSON.parse(value);
+        uppercaseTaxIdentifiers(parsed);
       } catch {
         return { rows: [], meta: {} };
       }

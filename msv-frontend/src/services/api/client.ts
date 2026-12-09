@@ -8,6 +8,7 @@ import {
   isNotificationFeedGet,
 } from '../../utils/listApi';
 import { holdScrollPosition } from '../../utils/preserveScroll';
+import { uppercaseTaxIdentifiers } from '../../utils/taxIdentifiers';
 
 const isMutatingHttpMethod = (method?: string): boolean => {
   const m = String(method || 'get').toLowerCase();
@@ -584,6 +585,7 @@ api.interceptors.response.use(
       sessionSupersededHandled = false;
       lastRefreshAt = 0;
     }
+    uppercaseTaxIdentifiers(response.data);
     return response;
   },
   async (error) => {

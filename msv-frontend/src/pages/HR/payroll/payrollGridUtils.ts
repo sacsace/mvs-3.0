@@ -140,27 +140,7 @@ export function resolveDailyDaysWorked(
 
 const DEFAULT_FIXED_REST_DAYS = 4;
 
-/**
- * 서비스 직군: 정기 휴무일(기본 4일)은 항상 지급일에 가산.
- * 근무일 표시는 다른 직군과 동일(달력−무급).
- * 예) 무급4·근무26 → 지급30(전액) / 무급0·근무30 → 지급34(+4일)
- */
-export function fixedRestExtraPaidDays(
-  _unpaidLeave: unknown,
-  fixedRestDays: unknown = DEFAULT_FIXED_REST_DAYS
-): number {
-  const rest = Math.floor(num(fixedRestDays) || DEFAULT_FIXED_REST_DAYS);
-  return Math.max(0, rest);
-}
-
-export function fixedRestPayDays(
-  totalDayOfMonth: unknown,
-  unpaidLeave: unknown,
-  fixedRestDays: unknown = DEFAULT_FIXED_REST_DAYS
-): number {
-  const worked = derivedDaysWorkedFromCalendarAndUnpaid(totalDayOfMonth, unpaidLeave);
-  return worked + fixedRestExtraPaidDays(unpaidLeave, fixedRestDays);
-}
+export const SERVICE_PAY_BASE_DAYS = 26;
 
 export function derivedDaysWorkedString(totalDayOfMonth: unknown, unpaidLeave: unknown): string {
   const n = derivedDaysWorkedFromCalendarAndUnpaid(totalDayOfMonth, unpaidLeave);
@@ -184,11 +164,6 @@ export function resolvePayslipProratedPackageParts(row: PayrollGridRow): {
     String(row.employment_salary_basis || '').trim() === 'daily' || isDailySalaryBasisRow(row);
   const isFixedRest = String(row.employment_salary_basis || '').trim() === 'fixed_rest_monthly';
   const calendarDays = Math.max(1, num(row.total_day_of_month) || 30);
-  const fixedRestDays =
-    row.fixed_rest_days != null && Number.isFinite(num(row.fixed_rest_days))
-      ? Math.floor(num(row.fixed_rest_days))
-      : DEFAULT_FIXED_REST_DAYS;
-
   const basicFull = Math.max(0, num(row.basic_salary));
   const hraFull = isDaily ? 0 : Math.max(0, num(row.house_rent_allowance));
   const otherFull = isDaily ? 0 : Math.max(0, num(row.other_allowance));
@@ -207,22 +182,13 @@ export function resolvePayslipProratedPackageParts(row: PayrollGridRow): {
       Object.values(constantFull).reduce((s, v) => s + num(v), 0)
   );
 
-  let unpaidNormalized: number;
-  let worked: number;
-  if (isDaily) {
-    worked = resolveDailyDaysWorked(row.total_day_of_month, row.days_worked);
-    unpaidNormalized = roundUnpaidLeave(calendarDays - worked);
-  } else {
-    unpaidNormalized = roundUnpaidLeave(num(row.unpaid_leave));
-    worked = derivedDaysWorkedFromCalendarAndUnpaid(row.total_day_of_month, unpaidNormalized);
-  }
-  const payDays = isFixedRest
-    ? fixedRestPayDays(row.total_day_of_month, unpaidNormalized, fixedRestDays)
-    : worked;
-
+  const worked = isDaily
+    ? resolveDailyDaysWorked(row.total_day_of_month, row.days_worked)
+    : derivedDaysWorkedFromCalendarAndUnpaid(row.total_day_of_month, row.unpaid_leave);
+  const baseDays = isFixedRest ? SERVICE_PAY_BASE_DAYS : calendarDays;
   const proratedPackage = isDaily
     ? roundInr(packageFull * worked)
-    : roundInr((packageFull * payDays) / calendarDays);
+    : roundInr((packageFull * worked) / baseDays);
 
   if (packageFull <= 0 || proratedPackage === packageFull) {
     return {
@@ -930,13 +896,10 @@ export function recalculatePayrollRow(
     day_ot_hour: dayOtHour
   });
   const transport = 0;
-  // 일용직: 일당 × 근무일. 서비스: 무급 0이면 +4일 지급. 그 외는 월급 비례.
-  const payDays = isFixedRest
-    ? fixedRestPayDays(row.total_day_of_month, unpaidNormalized, fixedRestDays)
-    : worked;
+  const baseDays = isFixedRest ? SERVICE_PAY_BASE_DAYS : calendarDays;
   const proratedPackage = isDaily
     ? roundInr(totalSalary * worked)
-    : roundInr((totalSalary * payDays) / calendarDays);
+    : roundInr((totalSalary * worked) / baseDays);
   const sum_total = roundInr(proratedPackage + overtime + transport + customSum);
 
   const pfCalcMode = row.pf_calc_mode ?? 'cap_1800';
@@ -1423,18 +1386,11 @@ export function gridRowToPayload(
               ? recalculated.fixed_rest_days
               : DEFAULT_FIXED_REST_DAYS
           ),
-          extra_working_days: String(
-            fixedRestExtraPaidDays(
-              recalculated.unpaid_leave,
-              recalculated.fixed_rest_days
-            )
-          ),
-          pay_days: String(
-            fixedRestPayDays(
-              recalculated.total_day_of_month,
-              recalculated.unpaid_leave,
-              recalculated.fixed_rest_days
-            )
+          extra_working_days: '0',
+          rest_day_extra_pay: '0',
+          pay_days: String(recalculated.days_worked),
+          prorated_basic: String(
+            roundInr((num(recalculated.total_salary) * num(recalculated.days_worked)) / SERVICE_PAY_BASE_DAYS)
           ),
         }
       : {}),
