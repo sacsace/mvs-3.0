@@ -41,7 +41,7 @@ export type IndianStatutoryOptions = {
   ptAmount?: number;
   /** 회사 등록 주 GST state code (예: 29 Karnataka) */
   registeredStateCode?: string | null;
-  /** YYYY-MM — Maharashtra 2월 PT 특례 */
+  /** YYYY-MM — 주별 PT 시행일 및 2월 세액 적용 기준 */
   payrollMonth?: string | null;
   /** PT 적용 여부 (인사정보). false면 PT 0 */
   ptEligible?: boolean;

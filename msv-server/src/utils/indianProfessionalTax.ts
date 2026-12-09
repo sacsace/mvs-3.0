@@ -13,11 +13,6 @@ const STATE_PT_SLABS: Record<string, PtSlab[]> = {
     { upTo: 10000, amount: 175 },
     { upTo: Number.POSITIVE_INFINITY, amount: 200 }
   ],
-  /** Karnataka */
-  '29': [
-    { upTo: 15000, amount: 0 },
-    { upTo: Number.POSITIVE_INFINITY, amount: 200 }
-  ],
   /** West Bengal */
   '19': [
     { upTo: 10000, amount: 0 },
@@ -241,7 +236,7 @@ function lookupSlabAmount(gross: number, slabs: PtSlab[]): number {
 export type ComputeProfessionalTaxInput = {
   grossMonthly: number;
   stateCode?: string | null;
-  /** YYYY-MM — Maharashtra 2월 특례 */
+  /** YYYY-MM — 주별 시행일 및 2월 세액 적용 기준 */
   payrollMonth?: string | null;
 };
 
@@ -253,15 +248,20 @@ export function computeProfessionalTaxByState(input: ComputeProfessionalTaxInput
   const code = normalizeIndianStateCode(input.stateCode);
   if (!code || PT_EXEMPT_STATE_CODES.has(code)) return 0;
 
-  const slabs = STATE_PT_SLABS[code];
-  if (!slabs) {
-    return gross > 25000 ? 200 : 0;
+  const period = /^(\d{4})-(0[1-9]|1[0-2])(?:$|-)/.exec(String(input.payrollMonth ?? '').trim());
+  const payrollPeriod = period?.[0].slice(0, 7);
+  const monthNum = period?.[2];
+  if (code === '29') {
+    // Karnataka Acts 14 of 2023 and 33 of 2025. Keep historical payroll calculations.
+    if (payrollPeriod && payrollPeriod < '2023-04') return gross > 15000 ? 200 : 0;
+    if (gross < 25000) return 0;
+    return payrollPeriod && payrollPeriod >= '2025-04' && monthNum === '02' ? 300 : 200;
   }
 
-  let amount = lookupSlabAmount(gross, slabs);
+  const slabs = STATE_PT_SLABS[code];
+  if (!slabs) return gross > 25000 ? 200 : 0;
 
-  const month = String(input.payrollMonth ?? '').trim();
-  const monthNum = /^(\d{4})-(\d{2})/.exec(month)?.[2];
+  let amount = lookupSlabAmount(gross, slabs);
   if (code === '27' && monthNum === '02' && gross >= 10001) {
     amount = 300;
   }

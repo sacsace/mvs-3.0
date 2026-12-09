@@ -6,6 +6,7 @@ import {
 } from './payrollColumnFormula';
 import {
   loadPayrollColumnPrefs,
+  type PayrollColumnPrefs,
   type PayrollCustomColumn,
 } from './payrollColumnPrefs';
 import {
@@ -35,6 +36,7 @@ export type PayrollRecalcContext = {
   companyId?: string | number | null;
   /** 적용 중인 상수 % (있으면 localStorage보다 우선) */
   salaryRatios?: PayrollSalaryRatios;
+  columnPrefs?: PayrollColumnPrefs;
   /** OT 요율 산식 (하루 시간·배수). 없으면 companyId localStorage */
   otRateFormula?: PayrollOtRateFormula;
   /** 해당 급여월 기본 직원 수 — 10명 초과일 때만 ESIC 자동 적용 */
@@ -681,7 +683,7 @@ function resolvePfModeFromExtra(x: Record<string, unknown>): PfMode {
  * - PF(직원·사업주) = ROUND(MIN(Basic Salary × 12%, 3,000), 0) — 인사정보에서 상한 해제 시 12%만 적용 (pf_manual 시 유지)
  * - ESIC(직원) = IF(지급합계>21,000, 0, 지급합계×0.75%)
  * - TDS = 신규 세제 LET 수식… / 12 (tds_manual 시 유지)
- * - PT = 지급합계 > 25,000 일 때만 주별 슬랩(또는 200) 적용, 이하이면 0 (pt_manual 시 유지)
+ * - PT = 지급합계에 급여월의 주별 기준 적용 (pt_manual 시 수동 공제액 유지)
  * - Net = Sum Total − PF(직원) − ESIC(직원) − TDS − PT − 선지급
  */
 function slabTax(taxable: number, cap: number, floor: number, rate: number): number {
@@ -849,7 +851,7 @@ export function recalculatePayrollRow(
     opts.salaryRatios ||
     ctx.salaryRatios ||
     loadPayrollSalaryRatios(ctx.companyId);
-  const columnPrefs = loadPayrollColumnPrefs(ctx.companyId);
+  const columnPrefs = ctx.columnPrefs ?? loadPayrollColumnPrefs(ctx.companyId);
   const { custom_allowances: customAllowances, custom_allowance_inputs, customSum } =
     resolveCustomAllowanceAmounts(row, columnPrefs.customColumns);
   const totalSalaryInput = num(row.total_salary);
@@ -1169,7 +1171,7 @@ export function payrollRecordToGridRow(
     ex(x, 'joining_date') || (emp.hire_date ? String(emp.hire_date).split('T')[0] : '');
   const workingMonth = ex(x, 'working_month') || str(p.payroll_period);
 
-  const ratios = loadPayrollSalaryRatios(ctx.companyId);
+  const ratios = ctx.salaryRatios ?? loadPayrollSalaryRatios(ctx.companyId);
   const constRaw = x.constant_parts;
   const constant_parts: Record<string, number> = {};
   if (constRaw && typeof constRaw === 'object' && !Array.isArray(constRaw)) {

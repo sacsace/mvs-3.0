@@ -921,8 +921,11 @@ export const payrollService = {
   },
 
   // 급여 목록 조회
-  getPayrolls: async (params?: { page?: number; limit?: number; employee_id?: number; period?: string; company_id?: number }) => {
-    const response = await api.get('/hr/payrolls', { params });
+  getPayrolls: async (
+    params?: { page?: number; limit?: number; employee_id?: number; period?: string; company_id?: number },
+    signal?: AbortSignal
+  ) => {
+    const response = await api.get('/hr/payrolls', { params, signal });
     return response.data;
   },
 

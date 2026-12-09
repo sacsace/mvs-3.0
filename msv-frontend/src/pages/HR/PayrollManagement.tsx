@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import {
   Box,
   Typography,
@@ -62,7 +62,9 @@ import PayrollExcelGrid, {
 } from './PayrollExcelGrid';
 import PayrollPayslipDialog from './PayrollPayslipDialog';
 import PayrollSendPayslipsDialog from './PayrollSendPayslipsDialog';
-import { exportPayrollGridToExcel } from './payroll/exportPayrollGridToExcel';
+import { loadPayrollColumnPrefs } from './payroll/payrollColumnPrefs';
+import { loadPayrollSalaryRatios } from './payroll/payrollSalaryRatios';
+import { loadPayrollOtRateFormula } from './payroll/payrollOtRateFormula';
 import {
   countEligiblePayrollBankRows,
   exportPayrollBankBulkTransfer,
@@ -168,8 +170,9 @@ const PayrollManagement: React.FC<PayrollManagementProps> = ({ payslipSendOnly =
     payslipSendOnly ? PAYSLIP_SEND_MENU_ROUTES : PAYROLL_MENU_ROUTES
   );
   const [payrollSection, setPayrollSection] = useState<'payroll' | 'bonus'>('payroll');
-  const [payrollRecords, setPayrollRecords] = useState<any[]>([]);
-  const [loading, setLoading] = useState(false);
+  const [payrollRecords, setPayrollRecords] = useState<{ scope: string; rows: any[] }>();
+  const [payrollLoading, setPayrollLoading] = useState(false);
+  const payrollRequest = useRef<AbortController>();
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
   const [openDialog, setOpenDialog] = useState(false);
@@ -183,12 +186,12 @@ const PayrollManagement: React.FC<PayrollManagementProps> = ({ payslipSendOnly =
   const [payslipOpen, setPayslipOpen] = useState(false);
   const [payslipRow, setPayslipRow] = useState<PayrollGridRow | null>(null);
   const [sendDialogOpen, setSendDialogOpen] = useState(false);
-  const [lockedPeriods, setLockedPeriods] = useState<Set<string>>(new Set());
+  const [companyLocks, setCompanyLocks] = useState<{ id: number; periods: Set<string> }>();
   const [completeDialogOpen, setCompleteDialogOpen] = useState(false);
   const [sendAfterCompleteOpen, setSendAfterCompleteOpen] = useState(false);
   const [sendAutomatically, setSendAutomatically] = useState(false);
   const [completing, setCompleting] = useState(false);
-  const [periodApproval, setPeriodApproval] = useState<PayrollPeriodApprovalInfo | null>(null);
+  const [approvalResult, setApprovalResult] = useState<{ scope: string; approval: PayrollPeriodApprovalInfo | null }>();
   const [approvalDialogOpen, setApprovalDialogOpen] = useState(false);
   const [approverOptions, setApproverOptions] = useState<ApproverOption[]>([]);
   const [selectedApprover, setSelectedApprover] = useState<ApproverOption | null>(null);
@@ -197,8 +200,7 @@ const PayrollManagement: React.FC<PayrollManagementProps> = ({ payslipSendOnly =
   const [payrollPreviewOpen, setPayrollPreviewOpen] = useState(false);
   const [payrollPreviewPayload, setPayrollPreviewPayload] = useState<PayrollBulkPreviewPayload | null>(null);
   const [previewAttendanceLoading, setPreviewAttendanceLoading] = useState(false);
-  const [companyRegisteredStateCode, setCompanyRegisteredStateCode] = useState<string | null>(null);
-  const [companyDebitAccount, setCompanyDebitAccount] = useState('');
+  const [companyDetails, setCompanyDetails] = useState<{ id: number; stateCode: string | null; debitAccount: string }>();
   const [bankBulkDialogOpen, setBankBulkDialogOpen] = useState(false);
   const [bankBulkBankId, setBankBulkBankId] = useState<PayrollBulkBankId>('icici');
   const [bankBulkDebitAccount, setBankBulkDebitAccount] = useState('');
@@ -223,6 +225,23 @@ const PayrollManagement: React.FC<PayrollManagementProps> = ({ payslipSendOnly =
     const loginId = Number(user?.company_id);
     return Number.isFinite(loginId) && loginId > 0 ? loginId : null;
   }, [canSelectCompany, selectedCompanyId, user?.company_id]);
+
+  const periodTrim = payrollPeriod.trim();
+  const periodKey = normalizePayMonth(periodTrim);
+  const payrollScope = effectiveCompanyId != null && periodKey ? `${effectiveCompanyId}:${periodKey}` : null;
+  const currentScope = useRef({ companyId: effectiveCompanyId, payrollScope });
+  currentScope.current = { companyId: effectiveCompanyId, payrollScope };
+  const activeCompanyDetails = companyDetails?.id === effectiveCompanyId ? companyDetails : undefined;
+  const companyRegisteredStateCode = activeCompanyDetails?.stateCode ?? null;
+  const companyDebitAccount = activeCompanyDetails?.debitAccount ?? '';
+  const lockedPeriods = useMemo(
+    () => companyLocks?.id === effectiveCompanyId ? companyLocks.periods : new Set<string>(),
+    [companyLocks, effectiveCompanyId]
+  );
+  const periodApproval = !payslipSendOnly && approvalResult?.scope === payrollScope ? approvalResult.approval : null;
+  const loading = menuFlags.menusLoading || Boolean(menuFlags.canRead && payrollScope &&
+    (payrollLoading || payrollRecords?.scope !== payrollScope || !activeCompanyDetails ||
+      (payslipSendOnly && companyLocks?.id !== effectiveCompanyId)));
 
   const companyScopeOpts = useMemo(
     () => (effectiveCompanyId != null ? { company_id: effectiveCompanyId } : undefined),
@@ -266,64 +285,36 @@ const PayrollManagement: React.FC<PayrollManagementProps> = ({ payslipSendOnly =
   }, [canSelectCompany, user?.company_id]);
 
   useEffect(() => {
+    if (effectiveCompanyId == null) return;
     let cancelled = false;
-    const loadCompanyState = async () => {
-      const companyId = effectiveCompanyId;
-      if (!companyId) {
-        if (!cancelled) {
-          setCompanyRegisteredStateCode(null);
-          setCompanyDebitAccount('');
-        }
-        return;
-      }
-      try {
-        const response = await companyService.getCompany(Number(companyId));
-        if (!response.success || !response.data) {
-          if (!cancelled) {
-            setCompanyRegisteredStateCode(null);
-            setCompanyDebitAccount('');
-          }
-          return;
-        }
-        const data = response.data;
-        let gstNumbers = data.gst_numbers ?? data.gstNumbers ?? [];
-        try {
-          const gstRes = await companyService.getCompanyGstNumbers(Number(companyId));
-          if (gstRes?.success && Array.isArray(gstRes.data?.gst_numbers) && gstRes.data.gst_numbers.length > 0) {
-            gstNumbers = gstRes.data.gst_numbers;
-          }
-        } catch {
-          /* GST API 실패 시 회사 본문의 gst_numbers 사용 */
-        }
-        const code = resolveRegisteredStateCodeFromCompanyLike({
-          settings: data.settings,
-          address: data.address,
-          business_number: data.business_number || data.businessNumber,
-          gst_numbers: gstNumbers
-        });
-        const debit = String(
-          data.account_number || data.accountNumber || data.bank_account || ''
-        ).trim();
-        if (!cancelled) {
-          setCompanyRegisteredStateCode(code);
-          setCompanyDebitAccount(debit);
-        }
-      } catch {
-        if (!cancelled) {
-          setCompanyRegisteredStateCode(null);
-          setCompanyDebitAccount('');
-        }
-      }
-    };
-    void loadCompanyState();
-    return () => {
-      cancelled = true;
-    };
+    void Promise.allSettled([
+      companyService.getCompany(effectiveCompanyId),
+      companyService.getCompanyGstNumbers(effectiveCompanyId),
+    ]).then(([company, gst]) => {
+      if (cancelled) return;
+      const data = company.status === 'fulfilled' && company.value.success ? company.value.data : null;
+      const gstResponse = gst.status === 'fulfilled' && gst.value.success ? gst.value.data : null;
+      const gstNumbers = Array.isArray(gstResponse?.gst_numbers) && gstResponse.gst_numbers.length
+        ? gstResponse.gst_numbers
+        : data?.gst_numbers ?? data?.gstNumbers;
+      setCompanyDetails({
+        id: effectiveCompanyId,
+        stateCode: resolveRegisteredStateCodeFromCompanyLike({
+          settings: data?.settings,
+          address: data?.address,
+          business_number: data?.business_number || data?.businessNumber,
+          gst_numbers: gstNumbers,
+        }),
+        debitAccount: String(data?.account_number || data?.accountNumber || data?.bank_account || '').trim(),
+      });
+    });
+    return () => { cancelled = true; };
   }, [effectiveCompanyId]);
 
   useEffect(() => {
+    if (effectiveCompanyId == null) return;
     let cancelled = false;
-    void syncPayrollGridSettingsFromServer(effectiveCompanyId ?? null).then(() => {
+    void syncPayrollGridSettingsFromServer(effectiveCompanyId).then(() => {
       if (!cancelled) setGridSettingsTick((n) => n + 1);
     });
     return () => {
@@ -341,56 +332,67 @@ const PayrollManagement: React.FC<PayrollManagementProps> = ({ payslipSendOnly =
   );
 
   const loadLocks = useCallback(async () => {
-    if (menuFlags.menusLoading || !menuFlags.canRead || effectiveCompanyId == null) {
-      setLockedPeriods(new Set());
-      return;
-    }
+    if (menuFlags.menusLoading || !menuFlags.canRead || effectiveCompanyId == null ||
+        currentScope.current.companyId !== effectiveCompanyId) return;
+    let periods: string[] = [];
     try {
       const res = await payrollService.getPayrollPeriodLocks({ company_id: effectiveCompanyId });
-      if (res.success && Array.isArray((res as any).data?.locked_periods)) {
-        const keys = ((res as any).data.locked_periods as string[])
-          .map((p) => normalizePayMonth(p) || String(p).trim())
-          .filter(Boolean);
-        setLockedPeriods(new Set(keys));
-      }
+      if (res.success && Array.isArray(res.data?.locked_periods)) periods = res.data.locked_periods;
     } catch {
-      /* ignore */
+      /* 잠금 정보 조회 실패 시 명세서 발송은 비활성 상태를 유지한다. */
+    }
+    if (currentScope.current.companyId === effectiveCompanyId) {
+      setCompanyLocks({
+        id: effectiveCompanyId,
+        periods: new Set(periods.map((p) => normalizePayMonth(p) || String(p).trim()).filter(Boolean)),
+      });
     }
   }, [menuFlags.menusLoading, menuFlags.canRead, effectiveCompanyId]);
 
   const loadPayrollData = useCallback(async () => {
-    if (menuFlags.menusLoading || !menuFlags.canRead || effectiveCompanyId == null) {
-      setPayrollRecords([]);
-      setLoading(false);
-      return;
-    }
-    setLoading(true);
+    if (menuFlags.menusLoading || !menuFlags.canRead || effectiveCompanyId == null || !periodKey ||
+        !payrollScope || currentScope.current.payrollScope !== payrollScope) return;
+    payrollRequest.current?.abort();
+    const controller = new AbortController();
+    payrollRequest.current = controller;
+    const isCurrent = () => !controller.signal.aborted && currentScope.current.payrollScope === payrollScope;
+    setPayrollLoading(true);
     setError('');
+    let rows: any[] | undefined;
     try {
       const response = await payrollService.getPayrolls({
         page: 1,
         limit: 10000,
         company_id: effectiveCompanyId,
-      });
+        period: periodKey,
+      }, controller.signal);
+      if (!isCurrent()) return;
       if (response.success) {
-        setPayrollRecords(response.data || []);
+        rows = response.data || [];
       } else {
         setError(response.message || t('payrollManagement.errors.loadFailed'));
       }
     } catch (err: any) {
-      setError(err.response?.data?.message || t('payrollManagement.errors.loadFailed'));
+      if (isCurrent()) setError(err.response?.data?.message || t('payrollManagement.errors.loadFailed'));
     } finally {
-      setLoading(false);
+      if (isCurrent()) {
+        setPayrollRecords((previous) => rows === undefined && previous?.scope === payrollScope
+          ? previous
+          : { scope: payrollScope, rows: rows ?? [] });
+        setPayrollLoading(false);
+      }
+      if (payrollRequest.current === controller) payrollRequest.current = undefined;
     }
-  }, [t, menuFlags.menusLoading, menuFlags.canRead, effectiveCompanyId]);
+  }, [t, menuFlags.menusLoading, menuFlags.canRead, effectiveCompanyId, periodKey, payrollScope]);
 
   useEffect(() => {
     void loadPayrollData();
-    void loadLocks();
-  }, [loadPayrollData, loadLocks]);
+    return () => payrollRequest.current?.abort();
+  }, [loadPayrollData]);
 
-  const periodTrim = payrollPeriod.trim();
-  const periodKey = normalizePayMonth(periodTrim);
+  useEffect(() => {
+    void loadLocks();
+  }, [loadLocks]);
 
   const loadPeriodApproval = useCallback(async () => {
     if (
@@ -398,23 +400,20 @@ const PayrollManagement: React.FC<PayrollManagementProps> = ({ payslipSendOnly =
       menuFlags.menusLoading ||
       !menuFlags.canRead ||
       effectiveCompanyId == null ||
-      !periodKey
-    ) {
-      setPeriodApproval(null);
-      return;
-    }
+      !periodKey || !payrollScope || currentScope.current.payrollScope !== payrollScope
+    ) return;
+    let approval: PayrollPeriodApprovalInfo | null = null;
     try {
       const res = await payrollService.getPayrollPeriodApproval({
         payroll_period: periodKey,
         company_id: effectiveCompanyId,
       });
-      if (res?.success) {
-        setPeriodApproval((res.data?.approval as PayrollPeriodApprovalInfo) || null);
-      } else {
-        setPeriodApproval(null);
-      }
+      if (res?.success) approval = (res.data?.approval as PayrollPeriodApprovalInfo) || null;
     } catch {
-      setPeriodApproval(null);
+      /* 기존 오류 처리와 동일하게 결재 상태를 비운다. */
+    }
+    if (currentScope.current.payrollScope === payrollScope) {
+      setApprovalResult({ scope: payrollScope, approval });
     }
   }, [
     payslipSendOnly,
@@ -422,6 +421,7 @@ const PayrollManagement: React.FC<PayrollManagementProps> = ({ payslipSendOnly =
     menuFlags.canRead,
     effectiveCompanyId,
     periodKey,
+    payrollScope,
   ]);
 
   useEffect(() => {
@@ -467,15 +467,16 @@ const PayrollManagement: React.FC<PayrollManagementProps> = ({ payslipSendOnly =
 
   /** 목록·요약: 선택 급여월(정규화)과 일치하는 활성 급여만 */
   const payrollRecordsForSelectedMonth = useMemo(() => {
-    if (!periodKey) return [];
+    if (!periodKey || payrollRecords?.scope !== payrollScope || !activeCompanyDetails ||
+        menuFlags.menusLoading || !menuFlags.canRead) return [];
     // 발송 전용 화면은 확정된 급여월의 명세서만 노출한다.
     if (payslipSendOnly && !lockedPeriods.has(periodKey)) return [];
-    return payrollRecords.filter((p: any) => {
+    return payrollRecords.rows.filter((p: any) => {
       const rowMonth = normalizePayMonth(String(p.payroll_period ?? '').trim());
       const active = p.is_active === undefined || p.is_active === true;
       return active && rowMonth === periodKey;
     });
-  }, [payrollRecords, periodKey, payslipSendOnly, lockedPeriods]);
+  }, [payrollRecords, periodKey, payrollScope, activeCompanyDetails, menuFlags.menusLoading, menuFlags.canRead, payslipSendOnly, lockedPeriods]);
 
   const filteredRecords = useMemo(() => {
     let list = [...payrollRecordsForSelectedMonth];
@@ -506,19 +507,28 @@ const PayrollManagement: React.FC<PayrollManagementProps> = ({ payslipSendOnly =
     setSelectedPayslipRowIds([]);
   }, [periodKey, effectiveCompanyId, searchTerm, departmentFilter]);
 
-  const gridRows = useMemo(() => {
+  const calculatedRows = useMemo(() => {
     const ctx = {
       ...payrollRecalcContext,
       payrollEmployeeCount: payrollRecordsForSelectedMonth.length,
+      salaryRatios: loadPayrollSalaryRatios(effectiveCompanyId),
+      columnPrefs: loadPayrollColumnPrefs(effectiveCompanyId),
+      otRateFormula: loadPayrollOtRateFormula(effectiveCompanyId),
     };
-    const rows = filteredRecords.map((p, i) => payrollRecordToGridRow(p, i, ctx));
+    const rows = payrollRecordsForSelectedMonth.map((p, i) => payrollRecordToGridRow(p, i, ctx));
     return sortPayrollGridRowsDefault(rows);
   }, [
-    filteredRecords,
+    payrollRecordsForSelectedMonth,
     payrollRecalcContext,
-    payrollRecordsForSelectedMonth.length,
+    effectiveCompanyId,
     gridSettingsTick,
   ]);
+  const gridRows = useMemo(() => {
+    if (filteredRecords.length === calculatedRows.length) return calculatedRows;
+    const visibleIds = new Set(filteredRecords.map((record) => record.id));
+    return calculatedRows.filter((row) => visibleIds.has(row.id))
+      .map((row, index) => ({ ...row, row_no: index + 1 }));
+  }, [calculatedRows, filteredRecords]);
 
   const departments = useMemo(
     () =>
@@ -784,6 +794,7 @@ const PayrollManagement: React.FC<PayrollManagementProps> = ({ payslipSendOnly =
     if (menuFlags.menusLoading || !menuFlags.canRead || !gridRows.length) return;
     void (async () => {
       try {
+        const { exportPayrollGridToExcel } = await import('./payroll/exportPayrollGridToExcel');
         await exportPayrollGridToExcel(gridRows, t, effectiveCompanyId ?? null);
         setSuccess(t('payrollManagement.success.exportedExcel'));
       } catch {

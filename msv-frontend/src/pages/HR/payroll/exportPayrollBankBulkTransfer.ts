@@ -1,5 +1,4 @@
-import ExcelJS from 'exceljs';
-import { downloadExcelWorkbook } from '../../../utils/excelExportStyle';
+import type ExcelJS from 'exceljs';
 
 /** 은행 업로드에 필요한 최소 행. 급여 그리드 행도 그대로 넘길 수 있다. */
 export type BankBulkSourceRow = {
@@ -421,7 +420,11 @@ export async function exportPayrollBankBulkTransfer(
       break;
   }
 
-  const workbook = new ExcelJS.Workbook();
+  const [{ default: ExcelWorkbook }, { downloadExcelWorkbook }] = await Promise.all([
+    import('exceljs'),
+    import('../../../utils/excelExportStyle'),
+  ]);
+  const workbook = new ExcelWorkbook.Workbook();
   addSheet(workbook, 'Bulk Transfer', headers, data);
 
   const bankSlug = options.bankId;

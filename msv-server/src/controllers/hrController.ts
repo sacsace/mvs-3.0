@@ -238,7 +238,18 @@ export const getPayrolls = async (req: RequestWithUser, res: Response) => {
     }
     
     if (period) {
-      whereClause.payroll_period = period;
+      const value = String(period).trim();
+      const month = /^\d{4}-\d{1,2}$/.test(value) ? normalizePayrollPeriodInput(value) : null;
+      if (month) {
+        const shortMonth = month.replace(/-0([1-9])$/, '-$1');
+        const formats = Array.from(new Set([month, shortMonth]));
+        whereClause[Op.or] = formats.flatMap((format) => [
+          { payroll_period: format },
+          { payroll_period: { [Op.like]: `${format}-%` } },
+        ]);
+      } else {
+        whereClause.payroll_period = value;
+      }
     }
 
     const payrolls = await (Payroll as any).findAndCountAll({
