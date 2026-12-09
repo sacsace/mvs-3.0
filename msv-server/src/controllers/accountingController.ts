@@ -6,6 +6,9 @@ import { RequestWithUser } from '../types';
 import { Invoice, InvoiceItem, Customer, ExpenseReport, Budget, Asset, Company, CompanyGstNumber, Approval, User, RoomBooking, Department, Position } from '../models';
 import { Op, Sequelize, QueryTypes, Transaction } from 'sequelize';
 import sequelize from '../config/database';
+import { allocateExpenseVoucherNo } from '../services/expenseVoucherSequence';
+import { ExpensePartnerRegistrationError, registerExpensePartner } from '../services/expensePartnerRegistration';
+import { referenceCacheDel } from '../utils/redisCache';
 import nodemailer from 'nodemailer';
 import { env } from '../config/env';
 import { buildNodemailerTransportOptions, getResolvedMailTransportOptions } from '../utils/mailConfig';
@@ -2738,14 +2741,6 @@ export const getExpenseReportById = async (req: RequestWithUser, res: Response) 
   }
 };
 
-const EXPENSE_VOUCHER_PREFIX = 'PV';
-
-const parseExpenseVoucherSeq = (value: unknown, year: number) => {
-  const text = String(value || '').trim().toUpperCase();
-  const match = text.match(new RegExp(`^${EXPENSE_VOUCHER_PREFIX}-${year}-(\\d+)$`));
-  return match ? Number(match[1]) : 0;
-};
-
 const readExpenseVoucherNo = (itemsValue: any) => {
   if (!itemsValue) return '';
   let parsed = itemsValue;
@@ -2964,30 +2959,6 @@ async function setEmployeeExpenseRecipient(items: unknown, tenantId: number, req
 
 const receiptOrRemarksRequiredMessage =
   '영수증을 첨부하거나, 영수증이 없으면 비고에 설명을 입력해주세요.';
-
-export const allocateExpenseVoucherNo = async (
-  tenantId: number,
-  companyId: number,
-  transaction?: any
-) => {
-  const year = new Date().getFullYear();
-  // 소프트삭제(is_active=false) 행도 UNIQUE에 남아 있으므로 채번 대상에 포함
-  const rows = await (ExpenseReport as any).findAll({
-    where: { tenant_id: tenantId, company_id: companyId },
-    attributes: ['expense_id', 'items'],
-    transaction,
-    lock: transaction ? Transaction.LOCK.UPDATE : undefined,
-  });
-  let maxSeq = 0;
-  for (const row of rows) {
-    maxSeq = Math.max(
-      maxSeq,
-      parseExpenseVoucherSeq(row.expense_id, year),
-      parseExpenseVoucherSeq(readExpenseVoucherNo(row.items), year)
-    );
-  }
-  return `${EXPENSE_VOUCHER_PREFIX}-${year}-${String(maxSeq + 1).padStart(4, '0')}`;
-};
 
 const isExpenseIdUniqueViolation = (error: any) => {
   const code = String(error?.original?.code || error?.parent?.code || error?.code || '');
@@ -3555,7 +3526,6 @@ export const createExpenseReport = async (req: RequestWithUser, res: Response) =
     }
 
     const {
-      expense_id,
       title,
       requester_name,
       requester_department,
@@ -3646,7 +3616,16 @@ export const createExpenseReport = async (req: RequestWithUser, res: Response) =
             transaction,
           });
 
-          const voucherNo = await allocateExpenseVoucherNo(tenant_id, company_id, transaction);
+          const company = await Company.findOne({
+            where: { id: company_id, tenant_id },
+            attributes: ['name', 'settings'],
+            transaction,
+          });
+          const configuredCompanyCode = String(company?.settings?.general?.companyAbbreviation ?? '')
+            .toUpperCase()
+            .replace(/[^A-Z0-9]/g, '');
+          const companyCode = buildCompanyAbbreviation(configuredCompanyCode || company?.name);
+          const voucherNo = await allocateExpenseVoucherNo(tenant_id, company_id, companyCode, transaction);
           const recipientItems = await setEmployeeExpenseRecipient(items, tenant_id, requester_id, transaction);
           const pettyCashSpendingReport = createStatus === 'submitted' && isExpensePettyCash(recipientItems)
             ? await readPettyCashSpendingReport(tenant_id, company_id, requester_id, transaction) : null;
@@ -3831,7 +3810,7 @@ export const updateExpenseReport = async (req: RequestWithUser, res: Response) =
       delete nextBody[key];
     }
 
-    const existingNo = readExpenseVoucherNo(expense.items);
+    const existingNo = readExpenseVoucherNo(expense.items) || expense.expense_id;
     const existingMeta = mergeExpenseItemsMeta(expense.items, {}).meta;
     if (nextBody.items != null) {
       const nextIsPettyCash = isExpensePettyCash(nextBody.items);
@@ -3842,7 +3821,7 @@ export const updateExpenseReport = async (req: RequestWithUser, res: Response) =
       nextBody.items = mergeExpenseItemsMeta(
         await setEmployeeExpenseRecipient(nextBody.items, tenant_id, user_id),
         {
-          voucherNo: existingNo || await allocateExpenseVoucherNo(tenant_id, company_id),
+          voucherNo: existingNo,
           pettyCashExpenseId: null,
           pettyCashSpendingReport: nextIsPettyCash ? existingMeta.pettyCashSpendingReport ?? null : null,
         }
@@ -3878,6 +3857,13 @@ export const updateExpenseReport = async (req: RequestWithUser, res: Response) =
       return res.status(400).json({ success: false, message: receiptOrRemarksRequiredMessage });
     }
 
+    const submittedItems = mergeExpenseItemsMeta(nextBody.items ?? expense.items, {});
+    const registerNewPartner = isSubmit &&
+      !existingMeta.pettyCashExpenseId &&
+      submittedItems.meta.formType === 'general' &&
+      !Number(submittedItems.meta.partnerId || 0) &&
+      typeof submittedItems.meta.newPartnerName === 'string' &&
+      Boolean(submittedItems.meta.newPartnerName.trim());
     if (isSubmit) {
       const clientScope = await resolveAssignedClientScope(req.user);
       const scopeItems = nextBody.items != null ? nextBody.items : expense.items;
@@ -3885,7 +3871,8 @@ export const updateExpenseReport = async (req: RequestWithUser, res: Response) =
         typeof nextBody.title === 'string' ? nextBody.title : String(expense.title || '');
       if (
         clientScope.enforced &&
-        !expenseMatchesAssignedScope({ items: scopeItems, title: scopeTitle, requester_id: expense.requester_id }, clientScope)
+        (registerNewPartner ||
+          !expenseMatchesAssignedScope({ items: scopeItems, title: scopeTitle, requester_id: expense.requester_id }, clientScope))
       ) {
         return res.status(403).json({
           success: false,
@@ -3976,7 +3963,30 @@ export const updateExpenseReport = async (req: RequestWithUser, res: Response) =
       nextBody.submitted_at = new Date();
     }
 
-    await expense.update(nextBody);
+    if (registerNewPartner) {
+      await sequelize.transaction(async (transaction) => {
+        const savedExpense = await ExpenseReport.findOne({
+          where: expenseScopeWhere(req.user, id),
+          transaction,
+          lock: transaction.LOCK.UPDATE,
+        });
+        if (!savedExpense || savedExpense.status !== prevStatus ||
+            String(mergeExpenseItemsMeta(savedExpense.items, {}).meta.partnerId || '') !== String(existingMeta.partnerId || '')) {
+          throw new ExpensePartnerRegistrationError(409, '전표가 변경되었습니다. 다시 열어 확인하세요.');
+        }
+        const items = mergeExpenseItemsMeta(nextBody.items ?? savedExpense.items, {});
+        const partner = await registerExpensePartner(items.meta, tenant_id, company_id, transaction);
+        nextBody.items = mergeExpenseItemsMeta(items, {
+          partnerId: String(partner.id),
+          department: partner.company_name,
+          newPartnerName: '',
+        });
+        await expense.update(nextBody, { transaction });
+      });
+      await referenceCacheDel('ref:partners:*').catch(() => undefined);
+    } else {
+      await expense.update(nextBody);
+    }
     await expense.reload();
 
     // 최초 제출·수정반려 재제출만 알림 (승인 전 단순 수정은 스팸 방지로 제외)
@@ -3986,6 +3996,9 @@ export const updateExpenseReport = async (req: RequestWithUser, res: Response) =
 
     res.json({ success: true, data: sanitizeExpenseForUser(expense, req.user) });
   } catch (error: any) {
+    if (error instanceof ExpensePartnerRegistrationError) {
+      return res.status(error.status).json({ success: false, message: error.message });
+    }
     console.error('지출결의서 수정 오류:', error);
     res.status(500).json({ success: false, message: '지출결의서 수정에 실패했습니다.' });
   }

@@ -355,7 +355,9 @@ export const accountingService = {
 
   // 지출결?�서 ??��
   deleteExpenseReport: async (id: number) => {
-    const response = await api.delete(`/accounting/expenses/${id}`);
+    const response = await api.delete(`/accounting/expenses/${id}`, {
+      headers: { 'x-skip-error-popup': 'true' },
+    });
     return response.data;
   },
 

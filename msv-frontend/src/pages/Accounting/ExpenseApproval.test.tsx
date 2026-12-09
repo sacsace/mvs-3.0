@@ -1,14 +1,16 @@
-import { act, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
-import { accountingService, companyService } from '../../services/api';
+import { accountingService, companyService, partnerService } from '../../services/api';
+import { showWarningPopup } from '../../utils/errorHandler';
 import ExpenseApproval from './ExpenseApproval';
 
 jest.mock('../../services/api', () => ({
   accountingService: { getExpenseReports: jest.fn() },
   companyService: { getCompanies: jest.fn(), getCompanyGstNumbers: async () => null },
-  partnerService: { getPartners: async () => [] },
+  partnerService: { getPartners: jest.fn().mockResolvedValue([]) },
   workAssigneeListService: { getMyScope: async () => null },
 }));
+jest.mock('../../utils/errorHandler', () => ({ showWarningPopup: jest.fn() }));
 jest.mock('../../store', () => {
   const user = { id: 1, role: 'root', company_id: 10, tenant_id: 1 };
   return { useStore: () => ({ user }), useMenuStore: () => ({ menus: [] }) };
@@ -22,7 +24,7 @@ jest.mock('../../context/MenuPermissionContext', () => ({
   usePageMenuPermission: () => ({ canRead: true, menusLoading: false }),
 }));
 jest.mock('../../hooks/useMenuActionGuard', () => ({
-  useMenuActionGuard: () => ({ allowed: true, disabled: false, tooltipTitle: '' }),
+  useMenuActionGuard: () => ({ allowed: true, disabled: false, tooltipTitle: '', guard: () => true }),
 }));
 jest.mock('react-i18next', () => {
   const t = (key: string) => key;
@@ -53,4 +55,94 @@ test('waits for the default company before loading expenses and shows only the a
   expect(screen.queryByText('Approved expense')).not.toBeInTheDocument();
   expect(accountingService.getExpenseReports).toHaveBeenCalledTimes(1);
   expect(accountingService.getExpenseReports).toHaveBeenCalledWith({ company_id: 20 });
+});
+
+test('offers deletion only for expenses without a protected petty cash record', async () => {
+  (companyService.getCompanies as jest.Mock).mockResolvedValue([{ id: 20, name: 'Minsub Ventures' }]);
+  (accountingService.getExpenseReports as jest.Mock).mockResolvedValue({
+    success: true,
+    data: [
+      { id: 1, title: 'Ledger-linked expense', items: { rows: [], meta: { pettyCashExpenseId: 5 } } },
+      { id: 2, title: 'Paid petty cash expense', paid_amount: 100, items: { rows: [], meta: { formType: 'petty_cash' } } },
+      { id: 3, title: 'Ordinary expense' },
+    ].map(row => ({ ...row, status: 'submitted', company_id: 20, created_at: '2026-12-03' })),
+  });
+
+  render(<MemoryRouter><ExpenseApproval /></MemoryRouter>);
+
+  expect(await screen.findByText('Ledger-linked expense')).toBeInTheDocument();
+  expect(screen.getByText('Paid petty cash expense')).toBeInTheDocument();
+  expect(screen.getByText('Ordinary expense')).toBeInTheDocument();
+  expect(screen.getAllByRole('button', { name: 'common.delete' })).toHaveLength(1);
+});
+
+test('calculates each item at its own TDS rate and deducts the sum once', async () => {
+  (companyService.getCompanies as jest.Mock).mockResolvedValue([{ id: 20, name: 'Minsub Ventures' }]);
+  (accountingService.getExpenseReports as jest.Mock).mockResolvedValue({ success: true, data: [] });
+
+  render(<MemoryRouter><ExpenseApproval /></MemoryRouter>);
+  fireEvent.click(await screen.findByRole('button', { name: 'expenseApproval.actions.requestExpense' }));
+  const toggle = await screen.findByRole('checkbox', { name: 'expenseApproval.voucher.perItemTds' });
+  fireEvent.click(toggle);
+  fireEvent.click(screen.getByRole('button', { name: 'expenseApproval.voucher.addItem' }));
+
+  const updateItem = (index: number, price: string, rate: string) => {
+    const input = screen.getByRole('spinbutton', { name: `expenseApproval.voucher.perItemTdsRate (${index})` });
+    const row = within(input.closest('tr')!);
+    fireEvent.change(row.getByPlaceholderText('expenseApproval.voucher.placeholderUnitPrice'), { target: { value: price } });
+    fireEvent.change(input, { target: { value: rate } });
+  };
+  updateItem(1, '100', '2');
+  updateItem(2, '200', '5.5');
+  expect(screen.getByText(/−13(?:\.00)?$/)).toBeInTheDocument();
+  expect(screen.getByText(/^287(?:\.00)?$/)).toBeInTheDocument();
+
+  fireEvent.click(toggle);
+  expect(screen.queryByRole('spinbutton', { name: /perItemTdsRate/ })).not.toBeInTheDocument();
+  expect(screen.queryByText(/−13(?:\.00)?$/)).not.toBeInTheDocument();
+
+  fireEvent.click(screen.getByRole('checkbox', { name: 'expenseApproval.voucher.tdsApply' }));
+  expect(screen.queryByRole('checkbox', { name: 'expenseApproval.voucher.tdsSelectedOnly' })).not.toBeInTheDocument();
+});
+
+test('requires all four payout account fields when submitting a general voucher', async () => {
+  (companyService.getCompanies as jest.Mock).mockResolvedValue([{ id: 20, name: 'Minsub Ventures' }]);
+  (accountingService.getExpenseReports as jest.Mock).mockResolvedValue({ success: true, data: [] });
+
+  render(<MemoryRouter><ExpenseApproval /></MemoryRouter>);
+  fireEvent.click(await screen.findByRole('button', { name: 'expenseApproval.actions.requestExpense' }));
+  fireEvent.change(screen.getByLabelText(/voucher\.labelTitle/), { target: { value: 'Vendor payment' } });
+  for (const [label, value] of [
+    ['AccountHolder', 'Vendor'],
+    ['BankName', 'Bank'],
+    ['AccountNumber', '123456789'],
+    ['Ifsc', ''],
+  ]) {
+    const input = screen.getByLabelText(new RegExp(`voucher\\.label${label}`));
+    expect(input).toBeRequired();
+    fireEvent.change(input, { target: { value } });
+  }
+  fireEvent.click(screen.getByRole('button', { name: 'expenseApproval.voucher.create' }));
+  expect(await screen.findByText('expenseApproval.errors.payoutAccountRequired')).toBeInTheDocument();
+});
+
+test('warns about a duplicate vendor name or GST number before submitting', async () => {
+  (companyService.getCompanies as jest.Mock).mockResolvedValue([{ id: 20, name: 'Minsub Ventures' }]);
+  (accountingService.getExpenseReports as jest.Mock).mockResolvedValue({ success: true, data: [] });
+  (partnerService.getPartners as jest.Mock).mockResolvedValue([
+    { id: 25, company_name: 'Example Private Limited', gstNumbers: ['29AANCM3695F1ZW'] },
+  ]);
+
+  render(<MemoryRouter><ExpenseApproval /></MemoryRouter>);
+  fireEvent.click(await screen.findByRole('button', { name: 'expenseApproval.actions.requestExpense' }));
+  const name = await screen.findByLabelText('expenseApproval.voucher.newPartnerName');
+  fireEvent.change(name, { target: { value: 'example pvt ltd' } });
+  fireEvent.blur(name);
+  expect(showWarningPopup).toHaveBeenCalledTimes(1);
+
+  fireEvent.change(name, { target: { value: 'Different Vendor' } });
+  const gst = screen.getByLabelText('expenseApproval.voucher.labelGstNumber');
+  fireEvent.change(gst, { target: { value: '29aancm3695f1zw' } });
+  fireEvent.blur(gst);
+  expect(showWarningPopup).toHaveBeenCalledTimes(2);
 });

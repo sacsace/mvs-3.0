@@ -510,7 +510,7 @@ export const EXPENSE_DOCUMENT_EXPORT_CSS = `
     min-width: 0 !important;
     table-layout: fixed !important;
   }
-  .expense-pdf-root .expense-pdf-tax .MuiTableCell-root:nth-child(2) {
+  .expense-pdf-root .expense-pdf-tax .MuiTableCell-root:nth-child(2):not(:last-child) {
     width: ${EXPENSE_TAX_RATE_COL_WIDTH_PX}px !important;
     min-width: ${EXPENSE_TAX_RATE_COL_WIDTH_PX}px !important;
     max-width: ${EXPENSE_TAX_RATE_COL_WIDTH_PX}px !important;
@@ -549,9 +549,6 @@ export const EXPENSE_DOCUMENT_EXPORT_CSS = `
     min-width: ${EXPENSE_TAX_AMOUNT_COL_WIDTH_PX}px !important;
     max-width: ${EXPENSE_TAX_AMOUNT_COL_WIDTH_PX}px !important;
   }
-  .expense-pdf-root .expense-pdf-tax .MuiTableCell-root {
-    white-space: nowrap !important;
-  }
   .expense-pdf-root .MuiTableContainer-root {
     width: 100% !important;
     max-width: 100% !important;
@@ -578,8 +575,36 @@ export const EXPENSE_DOCUMENT_EXPORT_CSS = `
     vertical-align: middle !important;
     white-space: normal !important;
     word-break: normal !important;
-    overflow-wrap: break-word !important;
+    overflow-wrap: anywhere !important;
     overflow: visible !important;
+  }
+  .expense-pdf-root .expense-pdf-request-row {
+    min-height: ${EXPENSE_PDF_LINE_HEIGHT_PT}pt !important;
+  }
+  .expense-pdf-root .expense-pdf-request-row > * {
+    min-height: 0 !important;
+    height: auto !important;
+    padding-top: 0 !important;
+    padding-bottom: 0 !important;
+  }
+  .expense-pdf-root .expense-pdf-request-fields {
+    grid-template-columns: minmax(0, 1fr) 76px minmax(0, 2.2fr) 76px 96px !important;
+  }
+  .expense-pdf-root[lang|="en"] .expense-pdf-request-fields {
+    grid-template-columns: minmax(0, 1fr) 108px minmax(0, 2.2fr) 88px 96px !important;
+  }
+  .expense-pdf-root .expense-pdf-request-fields > * {
+    min-width: 0;
+    white-space: normal !important;
+    overflow-wrap: anywhere !important;
+  }
+  .expense-pdf-root .expense-pdf-request-fields > .expense-request-meta-label {
+    width: auto !important;
+    min-width: 0 !important;
+    max-width: none !important;
+  }
+  .expense-pdf-root[lang|="en"] .expense-pdf-request-fields > .expense-request-meta-label {
+    white-space: nowrap !important;
   }
   .expense-pdf-root .MuiTableRow-root .MuiTableCell-root:first-child {
     border-left: ${EXPENSE_PDF_BORDER} !important;
@@ -648,8 +673,12 @@ export const EXPENSE_DOCUMENT_EXPORT_CSS = `
     padding: 0 !important;
     box-sizing: border-box !important;
   }
-  .expense-pdf-root .MuiTableCell-alignRight .expense-pdf-vcenter {
-    justify-content: flex-end !important;
+  .expense-pdf-root .MuiTableCell-root > .expense-pdf-vcenter {
+    display: block !important;
+    height: auto !important;
+    min-height: 0 !important;
+    white-space: inherit !important;
+    overflow-wrap: inherit !important;
   }
   .expense-pdf-root .expense-flow-stamp .expense-pdf-vcenter {
     justify-content: center !important;
@@ -1161,6 +1190,12 @@ export function sanitizeExpenseCloneForPdf(clonedDoc: Document): void {
     node.remove();
   });
   replaceAutocompleteWithPlainText(root, clonedDoc);
+  root.querySelectorAll<HTMLTableCellElement>('.expense-pdf-tax td[data-expense-pdf-merge-label]').forEach((label) => {
+    const rate = label.nextElementSibling;
+    if (!rate?.matches('td') || rate.textContent?.trim() || !rate.nextElementSibling?.matches('td')) return;
+    label.colSpan = 2;
+    rate.remove();
+  });
   flattenHeaderForPdf(root);
   injectExportCss(clonedDoc, EXPENSE_DOCUMENT_EXPORT_CSS);
   layoutApprovalStampsForPdf(root);
@@ -1271,7 +1306,7 @@ export function sanitizeExpenseCloneForPdf(clonedDoc: Document): void {
     el.style.setProperty('grid-template-columns', '128px minmax(20.4ch, auto)', 'important');
   });
   root.querySelectorAll<HTMLElement>(
-    '.expense-pdf-voucher-meta > :nth-child(odd), .expense-pdf-items .MuiTableCell-root:first-child, .expense-pdf-kv-label'
+    '.expense-pdf-voucher-meta > :nth-child(odd), .expense-pdf-items .MuiTableCell-root:first-child, .expense-pdf-kv-label:not(.expense-pdf-request-fields > .expense-request-meta-label)'
   ).forEach((el) => {
     el.style.setProperty('width', '128px', 'important');
     el.style.setProperty('min-width', '128px', 'important');

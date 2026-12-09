@@ -1,7 +1,8 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import {
   Box,
+  Stack,
   Typography,
   Card,
   CardContent,
@@ -93,6 +94,8 @@ import { useReferenceDataStore } from '../../store/referenceDataStore';
 import { resolveRegisteredStateCodeFromCompanyLike } from '../HR/payroll/indianProfessionalTax';
 import { getUploadUrl, downloadUploadFile, fetchUploadObjectUrl } from '../../utils/uploadUrl';
 import AuthMedia from '../../components/Common/AuthMedia';
+import TdsReferenceInput from './TdsReferenceInput';
+import type { TdsReference } from './tdsReference';
 import QRCode from 'qrcode';
 import { useTranslation } from 'react-i18next';
 import {
@@ -118,7 +121,7 @@ import {
   normalizeIfsc,
   normalizePhoneDigits,
 } from '../../utils/personalInfoFormat';
-import { showErrorPopup } from '../../utils/errorHandler';
+import { showErrorPopup, showWarningPopup } from '../../utils/errorHandler';
 import { usePageMenuPermission } from '../../context/MenuPermissionContext';
 import { useMenuActionGuard } from '../../hooks/useMenuActionGuard';
 
@@ -970,10 +973,8 @@ const expenseStampHeaderSx = {
   borderTopLeftRadius: EXPENSE_STAMP_RADIUS,
   borderTopRightRadius: EXPENSE_STAMP_RADIUS,
 } as const;
-const EXPENSE_VENDOR_BG = '#FFFFFF';
 /** 협력업체 섹션 외곽선 — 일반 테두리보다 뚜렷하게 (결재란 외곽선과 동일 톤) */
 const EXPENSE_VENDOR_LINE = '#64748B';
-const EXPENSE_VENDOR_SUB = '#64748B';
 /** 협력업체 라벨(헤더) 셀 — 기본 muted보다 한 단계 진하게 */
 const EXPENSE_VENDOR_LABEL_BG = '#D0DCE8';
 
@@ -1787,6 +1788,13 @@ const sectionBlockSx = {
   overflow: 'hidden',
 } as const;
 
+const expenseSectionInputSx = {
+  '& .MuiOutlinedInput-root.MuiInputBase-root:has(.MuiOutlinedInput-input:is(input, textarea)):not(.Mui-error):not(.Mui-disabled)': {
+    '& > .MuiOutlinedInput-notchedOutline': { borderColor: 'divider' },
+    '&.Mui-focused > .MuiOutlinedInput-notchedOutline': { borderColor: 'primary.main' },
+  },
+} as const;
+
 const formatLocalYmd = (value?: Date | string | null) => {
   if (value == null || value === '') return '';
   if (typeof value === 'string') {
@@ -2368,6 +2376,15 @@ const readMetaNumber = (meta: Record<string, any> | undefined, ...keys: string[]
 const selectedTdsBase = (rows: Array<{ total?: number; amount?: number; tdsDeduct?: boolean }>) =>
   roundDecimal2(rows.reduce((sum, item) => item.tdsDeduct === true ? sum + Number(item.total ?? item.amount ?? 0) : sum, 0));
 
+const normalizeLineItemTdsRate = (value: number) =>
+  Math.min(100, Math.max(0, Number(value) || 0));
+
+const calcLineItemTds = (item: { total?: number; amount?: number; tdsRate?: number }) =>
+  calcVoucherGstAmount(Number(item.total ?? item.amount ?? 0), normalizeLineItemTdsRate(item.tdsRate ?? 0));
+
+const sumLineItemTds = (rows: Parameters<typeof calcLineItemTds>[0][]) =>
+  roundDecimal2(rows.reduce((sum, item) => sum + calcLineItemTds(item), 0));
+
 const calcExpenseTax = (
   items: Array<{
     total?: number;
@@ -2446,10 +2463,11 @@ const calcExpenseTax = (
     rows.reduce((sum, item) => sum + Number(item.total ?? item.amount ?? 0), 0)
   );
 
-  const legacyTds = allowsVoucherItemTaxes(formType) && Boolean(meta?.tdsEnabled ?? meta?.tds_enabled);
+  const perLineTds = allowsVoucherItemTaxes(formType) && meta?.perLineTds === true;
+  const legacyTds = allowsVoucherItemTaxes(formType) && !perLineTds && Boolean(meta?.tdsEnabled ?? meta?.tds_enabled);
   const tdsRate = legacyTds ? readMetaNumber(meta, 'tdsRate', 'tds_rate') : 0;
   const tdsBase = meta?.tdsSelectedOnly === true ? selectedTdsBase(rows) : subtotal;
-  const tdsAmount = calcVoucherGstAmount(tdsBase, tdsRate);
+  const tdsAmount = perLineTds ? sumLineItemTds(rows) : calcVoucherGstAmount(tdsBase, tdsRate);
 
   const igstRateMeta = readMetaNumber(meta, 'igstRate', 'igst_rate');
   const cgstRateMeta = readMetaNumber(meta, 'cgstRate', 'cgst_rate');
@@ -2468,7 +2486,7 @@ const calcExpenseTax = (
       igstRate: 0,
       cgstRate: 0,
       sgstRate: 0,
-      tdsEnabled: legacyTds,
+      tdsEnabled: legacyTds || perLineTds,
       tdsRate,
       igstAmount: 0,
       cgstAmount: 0,
@@ -2493,7 +2511,7 @@ const calcExpenseTax = (
       igstRate: 0,
       cgstRate: 0,
       sgstRate: 0,
-      tdsEnabled: legacyTds,
+      tdsEnabled: legacyTds || perLineTds,
       tdsRate,
       igstAmount: summed.igstAmount,
       cgstAmount: summed.cgstAmount,
@@ -2514,7 +2532,7 @@ const calcExpenseTax = (
       igstRate: 0,
       cgstRate: 0,
       sgstRate: 0,
-      tdsEnabled: legacyTds,
+      tdsEnabled: legacyTds || perLineTds,
       tdsRate,
       igstAmount: 0,
       cgstAmount: 0,
@@ -2537,7 +2555,7 @@ const calcExpenseTax = (
       igstRate: igstRateMeta,
       cgstRate: cgstRateMeta,
       sgstRate: sgstRateMeta,
-      tdsEnabled: legacyTds,
+      tdsEnabled: legacyTds || perLineTds,
       tdsRate,
       igstAmount,
       cgstAmount,
@@ -2563,7 +2581,7 @@ const calcExpenseTax = (
     igstRate,
     cgstRate,
     sgstRate,
-    tdsEnabled: legacyTds,
+    tdsEnabled: legacyTds || perLineTds,
     tdsRate,
     igstAmount,
     cgstAmount,
@@ -2619,6 +2637,7 @@ const pickCompanyGstNumber = (company: any) => {
 
 const ExpenseApproval: React.FC = () => {
   const { t, i18n } = useTranslation();
+  const statutoryRemarksHintId = useId();
   const theme = useTheme();
   const mobileList = useMediaQuery(theme.breakpoints.down('sm'));
   const { user } = useStore();
@@ -2750,6 +2769,8 @@ const ExpenseApproval: React.FC = () => {
   const [approvers, setApprovers] = useState<Array<{ id: number; name: string }>>([]);
   const [partners, setPartners] = useState<PartnerOption[]>([]);
   const [partnerScopeEnforced, setPartnerScopeEnforced] = useState(false);
+  const [partnerListRevision, setPartnerListRevision] = useState(0);
+  const partnerDuplicateCandidates = useRef<{ companyId: number; rows: PartnerOption[] } | null>(null);
   const [partnerLoadError, setPartnerLoadError] = useState(false);
   const [partnerInputValue, setPartnerInputValue] = useState('');
   const [voucherData, setVoucherData] = useState({
@@ -2757,6 +2778,7 @@ const ExpenseApproval: React.FC = () => {
     formType: 'general' as ExpenseFormType,
     department: '',
     partnerId: '',
+    newPartnerName: '',
     voucherNo: '',
     gstNumber: '',
     voucherDate: getTodayLocalYmd(),
@@ -2780,6 +2802,7 @@ const ExpenseApproval: React.FC = () => {
     sgstRate: 0,
     tdsEnabled: false,
     tdsSelectedOnly: false,
+    perLineTds: false,
     tdsRate: 0,
     gstRoundingAdjustment: 0,
     gstProfessionalTax: 0,
@@ -3070,6 +3093,9 @@ const ExpenseApproval: React.FC = () => {
         lineItems.reduce((sum, item) => sum + effectiveTdsLineAmount(item), 0)
       );
     }
+    if (allowsVoucherItemTaxes(voucherData.formType) && voucherData.perLineTds) {
+      return sumLineItemTds(lineItems);
+    }
     if (allowsVoucherItemTaxes(voucherData.formType) && voucherData.tdsEnabled) {
       return calcVoucherGstAmount(tdsDeductionBase, voucherData.tdsRate);
     }
@@ -3102,7 +3128,7 @@ const ExpenseApproval: React.FC = () => {
       !isStatutoryTaxVoucherForm(voucherData.formType) &&
       !hasVoucherGstRates(voucherData) &&
       !(voucherData.perLineGst && hasLineItemGstRates(lineItems)) &&
-      !voucherData.tdsEnabled
+      !voucherData.tdsEnabled && !voucherData.perLineTds
     ) {
       return splitAutoPaiseDiscount(subtotalAmount).payable;
     }
@@ -3126,7 +3152,7 @@ const ExpenseApproval: React.FC = () => {
     if (
       !hasVoucherGstRates(voucherData) &&
       !(voucherData.perLineGst && hasLineItemGstRates(lineItems)) &&
-      !voucherData.tdsEnabled
+      !voucherData.tdsEnabled && !voucherData.perLineTds
     ) {
       return splitAutoPaiseDiscount(subtotalAmount).discount;
     }
@@ -3649,6 +3675,8 @@ const ExpenseApproval: React.FC = () => {
         '회사를 선택해주세요.': 'expenseApproval.errors.selectCompanyFirst',
         '회사를 선택해주세요': 'expenseApproval.errors.selectCompanyFirst',
         '선택한 회사를 찾을 수 없습니다.': 'expenseApproval.errors.companyNotFound',
+        '이미 등록된 협력업체입니다. 검색 목록에서 기존 업체를 선택하세요.':
+          'expenseApproval.errors.duplicateNewPartner',
         '첨부 유형(Tax Invoice / Proforma Invoice (Quotation) / 인보이스 없음)을 선택해주세요.':
           'expenseApproval.errors.invoiceTypeRequired',
         '검토 중이거나 처리된 문서는 수정할 수 없습니다.': 'expenseApproval.errors.cannotEditProcessed',
@@ -3944,6 +3972,8 @@ const ExpenseApproval: React.FC = () => {
   }, [effectiveCompanyId]);
 
   useEffect(() => {
+    let cancelled = false;
+    partnerDuplicateCandidates.current = null;
     const loadPartners = async () => {
       if (isRootUser && !(effectiveCompanyId > 0)) {
         setPartners([]);
@@ -3965,6 +3995,7 @@ const ExpenseApproval: React.FC = () => {
           partnerPromise,
           workAssigneeListService.getMyScope().catch(() => null),
         ]);
+        if (cancelled) return;
         const scope = scopeRes?.data;
         const allowedPartnerIds = new Set<number>(
           Array.isArray(scope?.partner_ids)
@@ -4009,6 +4040,7 @@ const ExpenseApproval: React.FC = () => {
             const nameKey = normalizePartnerCompanyName(p.company_name).trim().toLowerCase();
             return Boolean(nameKey) && allowedNames.has(nameKey);
           });
+        partnerDuplicateCandidates.current = { companyId: effectiveCompanyId, rows: normalized };
 
         // 파트너 관리와 동일: 정규화된 회사명이 같으면 1건만 유지
         // (계좌·주소 정보가 더 많은 쪽을 우선, 동점이면 id가 작은 쪽)
@@ -4045,13 +4077,15 @@ const ExpenseApproval: React.FC = () => {
         }
         setPartners(Array.from(byName.values()));
       } catch {
+        if (cancelled) return;
         setPartnerLoadError(true);
         setPartners([]);
         setPartnerScopeEnforced(false);
       }
     };
     loadPartners();
-  }, [isRootUser, effectiveCompanyId]);
+    return () => { cancelled = true; };
+  }, [isRootUser, effectiveCompanyId, partnerListRevision]);
 
   const filterPartnerOptions = useCallback((options: PartnerOption[], state: { inputValue: string }) => {
     const q = state.inputValue.trim().toLowerCase();
@@ -4132,6 +4166,7 @@ const ExpenseApproval: React.FC = () => {
           ...prev,
           approvedById: '',
           partnerId: '',
+          newPartnerName: '',
           department: '',
           gstNumber: '',
         }));
@@ -4498,7 +4533,10 @@ const ExpenseApproval: React.FC = () => {
         description: item.description || '',
         qty,
         unitPrice,
-        total: roundDecimal2(Number(item.total || item.amount || qty * unitPrice)),
+        total: roundDecimal2(Number(item.total ?? item.amount ?? qty * unitPrice)),
+        ...normalizeLineItemGstRates(item),
+        tdsRate: normalizeLineItemTdsRate(item.tdsRate ?? 0),
+        tdsDeduct: item.tdsDeduct === true,
       };
     });
     const resolvedFormType = resolveExpenseFormType(meta);
@@ -4506,10 +4544,7 @@ const ExpenseApproval: React.FC = () => {
       savedItems.length > 0
         ? resolvedFormType === 'gst'
           ? parseGstSummaryLineItems(savedItems)
-          : savedItems.map((item) => ({
-              ...item,
-              ...normalizeLineItemGstRates(item),
-            }))
+          : savedItems
         : resolvedFormType === 'gst'
           ? createGstSummaryLineItems()
           : [createEmptyLineItem(resolvedFormType)]
@@ -4521,7 +4556,8 @@ const ExpenseApproval: React.FC = () => {
       formType: resolveExpenseFormType(meta),
       department: meta.department || linkedPartner?.company_name || '',
       partnerId: meta.partnerId != null ? String(meta.partnerId) : '',
-      voucherNo: meta.voucherNo || '',
+      newPartnerName: String(meta.newPartnerName || ''),
+      voucherNo: meta.voucherNo || expense.expenseId,
       gstNumber: meta.gstNumber || pickPartnerGstNumber(linkedPartner || ({} as PartnerOption)) || '',
       voucherDate: formatLocalYmd(meta.voucherDate) || todayDate,
       partnerRepresentative: meta.partnerRepresentative || linkedPartner?.representative || '',
@@ -4556,6 +4592,7 @@ const ExpenseApproval: React.FC = () => {
       tdsRate: allowsVoucherItemTaxes(resolvedFormType) ? Number(meta.tdsRate || meta.tds_rate || 0) : 0,
       gstRoundingAdjustment: Number(meta.gstRoundingAdjustment ?? meta.gst_rounding_adjustment ?? 0),
       gstProfessionalTax: Number(meta.gstProfessionalTax ?? meta.gst_professional_tax ?? 0),
+      perLineTds: allowsVoucherItemTaxes(resolvedFormType) && meta.perLineTds === true,
       perLineGst: allowsVoucherItemTaxes(resolvedFormType) && Boolean(meta.perLineGst ?? meta.per_line_gst),
       isPrepaid: isStatutoryTaxVoucherForm(resolvedFormType)
         ? false
@@ -4623,6 +4660,7 @@ const ExpenseApproval: React.FC = () => {
       formType: createPettyCash ? 'petty_cash' : 'general',
       department: '',
       partnerId: '',
+      newPartnerName: '',
       voucherNo: '',
       gstNumber: '',
       voucherDate: todayDate,
@@ -4646,6 +4684,7 @@ const ExpenseApproval: React.FC = () => {
       sgstRate: 0,
       tdsEnabled: false,
       tdsSelectedOnly: false,
+      perLineTds: false,
       tdsRate: 0,
       gstRoundingAdjustment: 0,
       gstProfessionalTax: 0,
@@ -4699,8 +4738,26 @@ const ExpenseApproval: React.FC = () => {
     await loadExpenseData();
   }, [persistDraftAutoSave, loadExpenseData]);
 
+  const warnIfDuplicateNewPartner = (field?: 'name' | 'gst') => {
+    if (voucherData.formType !== 'general' || voucherData.partnerId || !voucherData.newPartnerName.trim()) return false;
+    const candidates = partnerDuplicateCandidates.current;
+    if (!candidates || candidates.companyId !== effectiveCompanyId) return false;
+
+    const name = normalizePartnerCompanyName(voucherData.newPartnerName).toLowerCase();
+    const gstin = voucherData.gstNumber.trim().toUpperCase();
+    const duplicate = candidates.rows.some((partner) =>
+      (field !== 'gst' && normalizePartnerCompanyName(partner.company_name).toLowerCase() === name) ||
+      (field !== 'name' && Boolean(gstin) && partner.gstNumbers?.some((number) => number.trim().toUpperCase() === gstin))
+    );
+    if (duplicate) {
+      showWarningPopup(t('expenseApproval.errors.duplicateNewPartner'), t('expenseApproval.voucher.duplicatePartnerTitle'));
+    }
+    return duplicate;
+  };
+
   const handleSaveExpense = async (editReason?: string) => {
     if (saving || submitInFlightRef.current) return;
+    if (warnIfDuplicateNewPartner()) return;
     if (autoSaveTimerRef.current) {
       clearTimeout(autoSaveTimerRef.current);
       autoSaveTimerRef.current = null;
@@ -4712,13 +4769,19 @@ const ExpenseApproval: React.FC = () => {
       setError(t('expenseApproval.errors.requiredTitlePurpose'));
       return;
     }
+    if (voucherData.formType === 'general' &&
+        ![voucherData.acHolder, voucherData.bank, voucherData.accountNumber, voucherData.ifsc]
+          .every((value) => String(value ?? '').trim())) {
+      setError(t('expenseApproval.errors.payoutAccountRequired'));
+      return;
+    }
     if (voucherData.formType === 'salary_advance' &&
         !(Number(voucherData.salaryAdvanceMonthly) > 0 && Number(voucherData.salaryAdvanceMonthly) <= totalAmount)) {
       setError(i18n.language.startsWith('ko') ? '급여 가불의 월 차감액은 0보다 크고 결의 금액 이하여야 합니다.' : 'The monthly installment must be positive and cannot exceed the advance amount.');
       return;
     }
     if (allowsVoucherItemTaxes(voucherData.formType) && voucherData.tdsEnabled &&
-        voucherData.tdsSelectedOnly && !lineItems.some(item => item.tdsDeduct === true)) {
+        !voucherData.perLineTds && voucherData.tdsSelectedOnly && !lineItems.some(item => item.tdsDeduct === true)) {
       setError(t('expenseApproval.voucher.selectTdsItems'));
       return;
     }
@@ -4771,6 +4834,9 @@ const ExpenseApproval: React.FC = () => {
       const response = await accountingService.updateExpenseReport(activeExpenseId, payload);
       if (!response?.success) {
         throw new Error(response?.message || t('expenseApproval.errors.submitResponseFailed'));
+      }
+      if (voucherData.formType === 'general' && !voucherData.partnerId && voucherData.newPartnerName.trim()) {
+        setPartnerListRevision((revision) => revision + 1);
       }
       await leaveExpenseForm();
       setSuccess(
@@ -4838,6 +4904,7 @@ const ExpenseApproval: React.FC = () => {
       tdsEnabled: allowsVoucherItemTaxes(next) && prev.tdsEnabled,
       tdsSelectedOnly: allowsVoucherItemTaxes(next) && prev.tdsSelectedOnly,
       tdsRate: allowsVoucherItemTaxes(next) ? prev.tdsRate : 0,
+      perLineTds: allowsVoucherItemTaxes(next) && prev.perLineTds,
       perLineGst: allowsVoucherItemTaxes(next) && prev.perLineGst,
       gstRoundingAdjustment: next === 'gst' ? prev.gstRoundingAdjustment : 0,
       gstProfessionalTax: next === 'gst' ? prev.gstProfessionalTax : 0,
@@ -5597,14 +5664,21 @@ const ExpenseApproval: React.FC = () => {
     }
   };
 
-  const handleDeleteExpense = async (id: number) => {
-    if (!deleteGuard.guard()) return;
-    setDeleteTargetId(id);
+  const handleDeleteExpense = (expense: ExpenseApprovalItem) => {
+    if (!canDeleteExpense(expense) || !deleteGuard.guard()) return;
+    setDeleteTargetId(expense.id);
   };
 
   const confirmDeleteExpense = async () => {
     if (!deleteGuard.guard() || !deleteTargetId) return;
     const deletedId = deleteTargetId;
+    const expense = selectedExpense?.id === deletedId
+      ? selectedExpense
+      : expenses.find((item) => item.id === deletedId);
+    if (!expense || !canDeleteExpense(expense)) {
+      setDeleteTargetId(null);
+      return;
+    }
     try {
       const response = await accountingService.deleteExpenseReport(deletedId);
       if (!response.success) {
@@ -5750,6 +5824,8 @@ const ExpenseApproval: React.FC = () => {
 
   const canDeleteExpense = (expense: ExpenseApprovalItem) => {
     if (!user?.id) return false;
+    if (expense.itemMeta?.pettyCashExpenseId ||
+        (resolveExpenseFormType(expense.itemMeta) === 'petty_cash' && Number(expense.paidAmount) > 0)) return false;
 
     // root: 승인·지급 완료·송금 탭 포함 소프트 삭제 가능
     if (isRootUser) {
@@ -6607,6 +6683,8 @@ const ExpenseApproval: React.FC = () => {
     },
   } as const;
 
+  const lineItemTaxAndDateFieldSx = { ...lineItemFieldSx, ...expenseSectionInputSx };
+
   const lineItemCellSx = {
     py: 0.35,
     px: 0.75,
@@ -6830,6 +6908,7 @@ const ExpenseApproval: React.FC = () => {
   if (viewMode === 'create' || viewMode === 'edit') {
     const isEdit = viewMode === 'edit';
     const requestTextRows = compactPettyCash ? 1 : 2;
+    const useGeneralVendorLayout = voucherData.formType === 'general';
     const pettyCashTypeLocked = pettyCashVoucherOpen ||
       (isEdit && resolveExpenseFormType(selectedExpense?.itemMeta) === 'petty_cash' &&
         (selectedExpense?.status !== 'draft' || Boolean(selectedExpense?.itemMeta?.pettyCashExpenseId)));
@@ -6988,19 +7067,21 @@ const ExpenseApproval: React.FC = () => {
                     {...params}
                     label={t('expenseApproval.filters.company')}
                     placeholder={t('expenseApproval.placeholders.searchCompany')}
-                    InputLabelProps={{ shrink: true }}
+                    InputLabelProps={{ shrink: true, style: { backgroundColor: 'transparent' } }}
                   />
                 )}
-                sx={{
-                  minWidth: 200,
-                  maxWidth: 420,
-                  ...expenseApprovalFilterFieldSx,
-                  '& .MuiAutocomplete-input': {
-                    whiteSpace: 'nowrap',
-                    overflow: 'hidden',
-                    textOverflow: 'ellipsis',
+                sx={[
+                  expenseApprovalFilterFieldSx,
+                  {
+                    minWidth: 200,
+                    maxWidth: 420,
+                    '& .MuiAutocomplete-input': {
+                      whiteSpace: 'nowrap',
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                    },
                   },
-                }}
+                ]}
               />
             )}
             {headerStatusBanner === 'draftCreated' && (
@@ -7283,6 +7364,9 @@ const ExpenseApproval: React.FC = () => {
                     '&.Mui-focused fieldset': { borderColor: EXPENSE_TOTAL_FG },
                   },
                   '& .MuiInputLabel-root': { color: EXPENSE_TOTAL_FG },
+                  '& .MuiInputLabel-root.MuiInputLabel-outlined.MuiInputLabel-shrink': {
+                    bgcolor: 'transparent',
+                  },
                   '& .MuiInputLabel-root.Mui-focused': { color: EXPENSE_TOTAL_FG },
                 }}
               >
@@ -7321,7 +7405,8 @@ const ExpenseApproval: React.FC = () => {
               <Box
                 sx={{
                   ...sectionBlockSx,
-                  border: compactPettyCash ? 'none' : `1px solid ${EXPENSE_VENDOR_LINE}`,
+                  ...expenseSectionInputSx,
+                  border: compactPettyCash ? 'none' : '1px solid #000',
                 }}
               >
               {!compactPettyCash && <TableContainer>
@@ -7463,29 +7548,54 @@ const ExpenseApproval: React.FC = () => {
               <Typography variant="subtitle2" sx={sectionTitleSx}>
                 {t('expenseApproval.voucher.sectionVendor')}
               </Typography>
+              <Box sx={useGeneralVendorLayout ? {
+                display: 'grid',
+                gridTemplateColumns: { xs: 'minmax(0, 1fr)', lg: 'minmax(0, 1fr) minmax(220px, 18%)' },
+                alignItems: 'start',
+                gap: 1.5,
+              } : undefined}>
               <Box
               sx={{
                 ...sectionBlockSx,
-                border: `1px solid ${EXPENSE_VENDOR_LINE}`,
+                minWidth: 0,
+                border: 1,
+                borderColor: '#000',
                 borderRadius: '6px',
-                bgcolor: EXPENSE_VENDOR_BG,
+                bgcolor: 'background.paper',
+                ...expenseSectionInputSx,
               }}
             >
-              <Box sx={{ p: 1.25 }}>
+              <Box sx={{ p: { xs: 1.25, sm: 1.5 } }}>
               <Typography
                 variant="caption"
-                sx={{ fontWeight: 600, display: 'block', mb: 0.75, color: EXPENSE_VENDOR_SUB }}
+                sx={{ fontWeight: 600, display: 'block', mb: 1.25, color: 'text.secondary' }}
               >
                 {t('expenseApproval.voucher.vendorGroupDoc')}
               </Typography>
-              <Box sx={{
+              <Box sx={useGeneralVendorLayout ? {
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 1.25,
+              } : {
                 display: 'grid',
                 gridTemplateColumns: { xs: 'minmax(0, 1fr)', sm: 'repeat(3, minmax(0, 1fr))', lg: 'repeat(6, minmax(0, 1fr))' },
-                gap: 1,
-                mb: 1.25,
+                gap: 1.25,
               }}>
                   <Autocomplete
-                  sx={{ ...softFieldSx, gridColumn: { sm: 'span 2' } }}
+                  sx={[
+                    softFieldSx,
+                    (theme) => ({
+                      gridColumn: useGeneralVendorLayout ? undefined : { sm: 'span 2', lg: 'span 3' },
+                      '& .MuiOutlinedInput-root': {
+                        bgcolor: theme.palette.mode === 'dark'
+                          ? alpha('#5EEAD4', 0.16)
+                          : '#E0F5F0',
+                      },
+                      '& .MuiInputLabel-root.MuiInputLabel-outlined.MuiInputLabel-shrink': {
+                        bgcolor: 'transparent',
+                      },
+                    }),
+                  ]}
                   fullWidth
                     options={partners}
                   filterOptions={filterPartnerOptions}
@@ -7513,6 +7623,7 @@ const ExpenseApproval: React.FC = () => {
                         setVoucherData({
                           ...voucherData,
                           partnerId: '',
+                          newPartnerName: '',
                           department: '',
                           gstNumber: '',
                         partnerRepresentative: '',
@@ -7535,6 +7646,7 @@ const ExpenseApproval: React.FC = () => {
                       setVoucherData({
                         ...voucherData,
                         partnerId: String(value.id),
+                        newPartnerName: '',
                         department: value.company_name || '',
                         gstNumber,
                       partnerRepresentative: value.representative || '',
@@ -7571,20 +7683,39 @@ const ExpenseApproval: React.FC = () => {
                     />
                   )}
                 />
+                {useGeneralVendorLayout && !partnerScopeEnforced && !voucherData.partnerId && (
                   <TextField
-                  label={t('expenseApproval.voucher.labelVoucherNumber')}
-                    value={voucherData.voucherNo}
-                  placeholder={t('expenseApproval.voucher.autoGenerated')}
+                    label={t('expenseApproval.voucher.newPartnerName')}
+                    helperText={
+                      <Typography component="span" variant="inherit" color="error.main">
+                        {t('expenseApproval.voucher.newPartnerHelp')}
+                      </Typography>
+                    }
+                    value={voucherData.newPartnerName}
+                    onBlur={() => warnIfDuplicateNewPartner('name')}
+                    onChange={(event) => setVoucherData(prev => ({
+                      ...prev,
+                      newPartnerName: event.target.value,
+                      gstNumber: event.target.value.trim() ? prev.gstNumber : '',
+                    }))}
+                    inputProps={{ maxLength: 200 }}
+                    size="small"
                     fullWidth
-                  size="small"
-                  InputProps={{ readOnly: true }}
-                  sx={softFieldSx}
+                    sx={{ ...softFieldSx, gridColumn: '1 / -1' }}
                   />
+                )}
+                <Box sx={useGeneralVendorLayout ? {
+                  display: 'grid',
+                  gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr 1fr' },
+                  gap: 1,
+                } : { display: 'contents' }}>
                   <TextField
                   label={t('expenseApproval.voucher.labelGstNumber')}
                     value={voucherData.gstNumber}
+                  onBlur={() => warnIfDuplicateNewPartner('gst')}
+                  slotProps={{ input: { readOnly: useGeneralVendorLayout && !voucherData.newPartnerName.trim() } }}
                   onChange={(e) => {
-                    const gstNumber = e.target.value;
+                    const gstNumber = e.target.value.toUpperCase();
                     setVoucherData({
                       ...voucherData,
                       gstNumber,
@@ -7606,7 +7737,7 @@ const ExpenseApproval: React.FC = () => {
                   sx={softFieldSx}
                 />
                   <TextField
-                  label={t('expenseApproval.voucher.labelVoucherDate')}
+                  label={t('expenseApproval.voucher.labelInvoiceDate')}
                     type="date"
                     value={voucherData.voucherDate}
                     onChange={(e) => setVoucherData({ ...voucherData, voucherDate: e.target.value })}
@@ -7616,6 +7747,12 @@ const ExpenseApproval: React.FC = () => {
                     inputProps={{ lang: formLangAttr }}
                   sx={softFieldSx}
                   />
+                </Box>
+                <Box sx={useGeneralVendorLayout ? {
+                  display: 'grid',
+                  gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr 1fr' },
+                  gap: 1,
+                } : { display: 'contents' }}>
                 <TextField
                   label={t('expenseApproval.voucher.labelRepresentative')}
                   value={voucherData.partnerRepresentative}
@@ -7653,29 +7790,36 @@ const ExpenseApproval: React.FC = () => {
                   inputProps={{ inputMode: 'email', 'data-skip-proper-case': '1' }}
                   sx={softFieldSx}
                 />
+                </Box>
                 <TextField
                   label={t('expenseApproval.voucher.labelPartnerAddress')}
                   value={formatEnglishSentenceLabel(voucherData.partnerAddress)}
                   onChange={(e) => setVoucherData({ ...voucherData, partnerAddress: e.target.value })}
                   fullWidth
                   size="small"
-                  sx={{ ...softFieldSx, gridColumn: { xs: '1 / -1', lg: 'span 3' } }}
+                  multiline
+                  minRows={1}
+                  maxRows={4}
+                  sx={{ ...softFieldSx, gridColumn: '1 / -1' }}
                 />
                 </Box>
-              <Box sx={{ mt: 1.25, pt: 0.25 }}>
+              <Box sx={{ mt: 1.5, pt: 1.5, borderTop: 1, borderColor: 'divider' }}>
               <Typography
                 variant="caption"
-                sx={{ fontWeight: 600, display: 'block', mb: 0.75, color: EXPENSE_VENDOR_SUB }}
+                sx={{ fontWeight: 600, display: 'block', mb: 1.25, color: 'text.secondary' }}
               >
                 {t('expenseApproval.voucher.vendorGroupPayout')}
               </Typography>
               <Box sx={{
                 display: 'grid',
-                gridTemplateColumns: { xs: 'minmax(0, 1fr)', md: 'repeat(2, minmax(0, 1fr))', lg: 'repeat(4, minmax(0, 1fr))' },
-                gap: 1,
+                gridTemplateColumns: useGeneralVendorLayout
+                  ? { xs: '1fr', md: '1fr 1fr' }
+                  : { xs: 'minmax(0, 1fr)', md: 'repeat(2, minmax(0, 1fr))', lg: 'minmax(0, 1.7fr) repeat(3, minmax(0, 1fr))' },
+                gap: 1.25,
               }}>
                   <TextField
                   label={t('expenseApproval.voucher.labelAccountHolder')}
+                    required={useGeneralVendorLayout}
                     value={voucherData.acHolder}
                     onChange={(e) => setVoucherData({ ...voucherData, acHolder: e.target.value })}
                     fullWidth
@@ -7684,6 +7828,7 @@ const ExpenseApproval: React.FC = () => {
                   />
                   <TextField
                   label={t('expenseApproval.voucher.labelBankName')}
+                    required={useGeneralVendorLayout}
                     value={voucherData.bank}
                     onChange={(e) => setVoucherData({ ...voucherData, bank: e.target.value })}
                     fullWidth
@@ -7693,6 +7838,7 @@ const ExpenseApproval: React.FC = () => {
                   />
                   <TextField
                   label={t('expenseApproval.voucher.labelAccountNumber')}
+                    required={useGeneralVendorLayout}
                     value={formatBankAccountDisplay(voucherData.accountNumber)}
                     onChange={(e) => {
                       warnDigitsOnlyField(e.target.value, 'expenseApproval.voucher.labelAccountNumber');
@@ -7708,6 +7854,7 @@ const ExpenseApproval: React.FC = () => {
                   />
                   <TextField
                   label={t('expenseApproval.voucher.labelIfsc')}
+                    required={useGeneralVendorLayout}
                     value={voucherData.ifsc}
                     onChange={(e) =>
                       setVoucherData({ ...voucherData, ifsc: normalizeIfsc(e.target.value) })
@@ -7720,6 +7867,38 @@ const ExpenseApproval: React.FC = () => {
                 </Box>
               </Box>
                 </Box>
+              </Box>
+              {useGeneralVendorLayout && (
+                <Box
+                  component="aside"
+                  aria-label={t('expenseApproval.voucher.vendorHelpTitle')}
+                  sx={{ p: 1.5, border: 1, borderColor: 'divider', borderRadius: 1, bgcolor: 'background.default' }}
+                >
+                  <Typography variant="subtitle2" sx={{ mb: 1 }}>
+                    {t('expenseApproval.voucher.vendorHelpTitle')}
+                  </Typography>
+                  <Box component="ul" sx={{ m: 0, pl: 2.25, display: 'grid', gap: 0.75, color: 'text.secondary' }}>
+                    <Typography component="li" variant="body2" sx={{ color: 'error.main', fontWeight: 600 }}>
+                      {t('expenseApproval.voucher.vendorHelpAccountNumberRequired')}
+                    </Typography>
+                    <Typography component="li" variant="body2">
+                      {t('expenseApproval.voucher.vendorHelpAutofill')}
+                    </Typography>
+                    <Typography component="li" variant="body2">
+                      {t('expenseApproval.voucher.vendorHelpMissingGst')}
+                    </Typography>
+                    <Typography component="li" variant="body2">
+                      {t('expenseApproval.voucher.vendorHelpPerItemGst')}
+                    </Typography>
+                    <Typography component="li" variant="body2">
+                      {t('expenseApproval.voucher.vendorHelpNumber')}
+                    </Typography>
+                    <Typography component="li" variant="body2">
+                      {t('expenseApproval.voucher.vendorHelpBank')}
+                    </Typography>
+                  </Box>
+                </Box>
+              )}
               </Box>
             </Box>
 
@@ -7747,23 +7926,36 @@ const ExpenseApproval: React.FC = () => {
                 {t('expenseApproval.voucher.sectionItems')}
               </Typography>
                 {allowsVoucherItemTaxes(voucherData.formType) && (
-                  <FormControlLabel
-                    control={
-                      <Checkbox
-                        size="small"
-                        checked={Boolean(voucherData.perLineGst)}
-                    disabled={Boolean(shortfallVoucher) || !hasExpenseGstNumber(voucherData.gstNumber)}
-                        onChange={(e) => togglePerLineGst(e.target.checked)}
-                        sx={{ py: 0 }}
-                      />
-                    }
-                    label={
-                      <Typography sx={{ fontSize: '0.8125rem', fontWeight: 600, color: '#334155' }}>
-                        {t('expenseApproval.voucher.perItemGst')}
-                      </Typography>
-                    }
-                    sx={{ mr: 0, ml: 0 }}
-                  />
+                  <Stack direction="row" flexWrap="wrap" gap={1}>
+                    <FormControlLabel
+                      control={<Checkbox size="small" sx={{ py: 0 }}
+                        checked={voucherData.perLineTds}
+                        disabled={Boolean(shortfallVoucher)}
+                        onChange={(_, checked) => setVoucherData(prev => ({ ...prev, perLineTds: checked }))}
+                      />}
+                      label={<Typography sx={{ fontSize: '0.8125rem', fontWeight: 600, color: '#334155' }}>
+                        {t('expenseApproval.voucher.perItemTds')}
+                      </Typography>}
+                      sx={{ m: 0 }}
+                    />
+                    <FormControlLabel
+                      control={
+                        <Checkbox
+                          size="small"
+                          checked={Boolean(voucherData.perLineGst)}
+                          disabled={Boolean(shortfallVoucher) || !hasExpenseGstNumber(voucherData.gstNumber)}
+                          onChange={(e) => togglePerLineGst(e.target.checked)}
+                          sx={{ py: 0 }}
+                        />
+                      }
+                      label={
+                        <Typography sx={{ fontSize: '0.8125rem', fontWeight: 600, color: '#334155' }}>
+                          {t('expenseApproval.voucher.perItemGst')}
+                        </Typography>
+                      }
+                      sx={{ mr: 0, ml: 0 }}
+                    />
+                  </Stack>
                 )}
               </Box>
               {allowsVoucherItemTaxes(voucherData.formType) &&
@@ -8363,6 +8555,11 @@ const ExpenseApproval: React.FC = () => {
                       <TableBody>
                         {lineItems.map((item, index) => {
                           const calc = calcTdsLineAmounts(item);
+                          const selectTdsReference = ({ section, code }: TdsReference) => {
+                            setLineItems((rows) => rows.map((row) =>
+                              row.id === item.id ? { ...row, tdsSection: section, tdsCode: code } : row
+                            ));
+                          };
                           return (
                             <TableRow key={item.id}>
                               <TableCell sx={lineItemCellSx} data-label={t('expenseApproval.voucher.tableNo')}>{index + 1}</TableCell>
@@ -8376,7 +8573,7 @@ const ExpenseApproval: React.FC = () => {
                                     handleUpdateLineItem(item.id, 'invoiceDate', e.target.value)
                                   }
                                   inputProps={{ lang: formLangAttr }}
-                                  sx={lineItemFieldSx}
+                                  sx={lineItemTaxAndDateFieldSx}
                                 />
                               </TableCell>
                               <TableCell sx={lineItemCellSx} data-label={t('expenseApproval.voucher.tdsColPan')}>
@@ -8527,24 +8724,22 @@ const ExpenseApproval: React.FC = () => {
                                 </Select>
                               </TableCell>
                               <TableCell sx={lineItemCellSx} data-label={t('expenseApproval.voucher.tdsColSection')}>
-                                <TextField
-                                  size="small"
-                                  fullWidth
+                                <TdsReferenceInput
+                                  field="section"
+                                  date={item.invoiceDate}
                                   value={item.tdsSection || ''}
-                                  onChange={(e) =>
-                                    handleUpdateLineItem(item.id, 'tdsSection', e.target.value)
-                                  }
+                                  onManualEntry={(value) => handleUpdateLineItem(item.id, 'tdsSection', value)}
+                                  onSelect={selectTdsReference}
                                   sx={lineItemFieldSx}
                                 />
                               </TableCell>
                               <TableCell sx={lineItemCellSx} data-label={t('expenseApproval.voucher.tdsColCode')}>
-                                <TextField
-                                  size="small"
-                                  fullWidth
+                                <TdsReferenceInput
+                                  field="code"
+                                  date={item.invoiceDate}
                                   value={item.tdsCode || ''}
-                                  onChange={(e) =>
-                                    handleUpdateLineItem(item.id, 'tdsCode', e.target.value)
-                                  }
+                                  onManualEntry={(value) => handleUpdateLineItem(item.id, 'tdsCode', value)}
+                                  onSelect={selectTdsReference}
                                   sx={lineItemFieldSx}
                                 />
                               </TableCell>
@@ -8614,7 +8809,7 @@ const ExpenseApproval: React.FC = () => {
                   overflowX: 'auto',
                 }}
               >
-              <Table size="small">
+              <Table size="small" sx={{ '& .MuiTableCell-root': { px: 0.5 } }}>
                 <TableHead
                   sx={{
                     bgcolor: EXPENSE_HEADER_BG,
@@ -8633,25 +8828,39 @@ const ExpenseApproval: React.FC = () => {
                 >
                   <TableRow>
                     <TableCell sx={{ width: 40 }}>{t('expenseApproval.voucher.tableNo')}</TableCell>
-                    <TableCell sx={{ width: 140 }}>{t('expenseApproval.voucher.tableInvoiceDate')}</TableCell>
-                    <TableCell>{t('expenseApproval.voucher.tableDescription')}</TableCell>
-                    <TableCell align="right" sx={{ width: 72 }}>{t('expenseApproval.voucher.tableQty')}</TableCell>
-                    <TableCell align="right" sx={{ width: 120 }}>{t('expenseApproval.voucher.tableUnitPrice')}</TableCell>
-                    <TableCell align="right" sx={{ width: 110 }}>{t('expenseApproval.voucher.tableTotal')}</TableCell>
+                    {!useGeneralVendorLayout && (
+                      <TableCell sx={{ width: 140 }}>{t('expenseApproval.voucher.tableInvoiceDate')}</TableCell>
+                    )}
+                    <TableCell sx={{ minWidth: 240 }}>{t('expenseApproval.voucher.tableDescription')}</TableCell>
+                    <TableCell align="right" sx={{ width: 60 }}>{t('expenseApproval.voucher.tableQty')}</TableCell>
+                    <TableCell align="right" sx={{ width: 104 }}>{t('expenseApproval.voucher.tableUnitPrice')}</TableCell>
+                    <TableCell align="right" sx={{ width: 90 }}>{t('expenseApproval.voucher.tableTotal')}</TableCell>
                     {voucherData.perLineGst && (
                       <>
-                        <TableCell align="center" sx={{ width: 88 }}>
-                          {t('expenseApproval.voucher.tableIgstRate')}
-                        </TableCell>
-                        <TableCell align="center" sx={{ width: 88 }}>
-                          {t('expenseApproval.voucher.tableCgstRate')}
-                        </TableCell>
-                        <TableCell align="center" sx={{ width: 88 }}>
-                          {t('expenseApproval.voucher.tableSgstRate')}
-                        </TableCell>
-                        <TableCell align="right" sx={{ width: 100 }}>
+                        {!isIntraStateGst && (
+                          <TableCell align="center" sx={{ width: 76 }}>
+                            {t('expenseApproval.voucher.tableIgstRate')}
+                          </TableCell>
+                        )}
+                        {!isInterStateGst && (
+                          <>
+                            <TableCell align="center" sx={{ width: 76 }}>
+                              {t('expenseApproval.voucher.tableCgstRate')}
+                            </TableCell>
+                            <TableCell align="center" sx={{ width: 76 }}>
+                              {t('expenseApproval.voucher.tableSgstRate')}
+                            </TableCell>
+                          </>
+                        )}
+                        <TableCell align="right" sx={{ width: 84 }}>
                           {t('expenseApproval.voucher.tableGstAmount')}
                         </TableCell>
+                      </>
+                    )}
+                    {voucherData.perLineTds && (
+                      <>
+                        <TableCell align="center" sx={{ width: 76 }}>{t('expenseApproval.voucher.perItemTdsRate')}</TableCell>
+                        <TableCell align="right" sx={{ width: 84 }}>{t('expenseApproval.voucher.perItemTdsAmount')}</TableCell>
                       </>
                     )}
                     <TableCell sx={{ width: 40 }} />
@@ -8661,19 +8870,21 @@ const ExpenseApproval: React.FC = () => {
                   {lineItems.map((item, index) => (
                     <TableRow key={item.id}>
                       <TableCell sx={lineItemCellSx}>{index + 1}</TableCell>
-                      <TableCell sx={{ ...lineItemCellSx, width: 140 }}>
-                        <TextField
-                          type="date"
-                          value={item.invoiceDate}
-                          onChange={(e) => handleUpdateLineItem(item.id, 'invoiceDate', e.target.value)}
-                          onKeyDown={handleLineItemKeyDown(item.id, 'invoiceDate', index)}
-                          size="small"
-                          fullWidth
-                          inputProps={{ lang: formLangAttr }}
-                          inputRef={setInputRef(item.id, 'invoiceDate')}
-                          sx={lineItemFieldSx}
-                        />
-                      </TableCell>
+                      {!useGeneralVendorLayout && (
+                        <TableCell sx={{ ...lineItemCellSx, width: 140 }}>
+                          <TextField
+                            type="date"
+                            value={item.invoiceDate}
+                            onChange={(e) => handleUpdateLineItem(item.id, 'invoiceDate', e.target.value)}
+                            onKeyDown={handleLineItemKeyDown(item.id, 'invoiceDate', index)}
+                            size="small"
+                            fullWidth
+                            inputProps={{ lang: formLangAttr }}
+                            inputRef={setInputRef(item.id, 'invoiceDate')}
+                            sx={lineItemTaxAndDateFieldSx}
+                          />
+                        </TableCell>
+                      )}
                       <TableCell sx={lineItemCellSx}>
                         <TextField
                           value={item.description}
@@ -8705,7 +8916,7 @@ const ExpenseApproval: React.FC = () => {
                           }}
                         />
                       </TableCell>
-                      <TableCell align="right" sx={{ ...lineItemCellSx, width: 72, maxWidth: 72 }}>
+                      <TableCell align="right" sx={{ ...lineItemCellSx, width: 60 }}>
                         <TextField
                           type="number"
                           value={item.qty}
@@ -8717,17 +8928,20 @@ const ExpenseApproval: React.FC = () => {
                           inputRef={setInputRef(item.id, 'qty')}
                           sx={{
                             ...lineItemFieldSx,
-                            width: 64,
-                            maxWidth: 64,
+                            width: 52,
                             '& input': { textAlign: 'right', px: 0.75 },
                           }}
                         />
                       </TableCell>
-                      <TableCell align="right" sx={{ ...lineItemCellSx, width: 120 }}>
+                      <TableCell align="right" sx={{ ...lineItemCellSx, width: 104 }}>
                         <TextField
                           type="number"
-                          value={item.unitPrice}
-                          onChange={(e) => handleUpdateLineItem(item.id, 'unitPrice', Number(e.target.value || 0))}
+                          value={item.unitPrice || ''}
+                          onChange={(e) => {
+                            const value = e.target.value.replace(/^0+(?=\d)/, '');
+                            if (value !== e.target.value) e.target.value = value;
+                            handleUpdateLineItem(item.id, 'unitPrice', Number(value || 0));
+                          }}
                           onKeyDown={handleLineItemKeyDown(item.id, 'unitPrice', index)}
                           size="small"
                           inputProps={{ min: 0, step: 0.01 }}
@@ -8752,64 +8966,68 @@ const ExpenseApproval: React.FC = () => {
                           enabled: boolean,
                           readOnly: boolean
                         ) => (
-                          <TableCell align="center" sx={{ ...lineItemCellSx, width: 88 }}>
-                            <FormControl size="small" fullWidth>
-                              <Select
-                                value={
-                                  allowedRates.some((rate) => Math.abs(rate - rateValue) < 0.001)
-                                    ? String(rateValue)
-                                    : ''
-                                }
-                                displayEmpty
-                                disabled={!enabled || readOnly}
-                                onChange={(e) => {
-                                  if (kind === 'igst' || kind === 'cgst') {
-                                    patchLineItemGstRate(item.id, kind, Number(e.target.value || 0));
+                          <TableCell align="center" sx={{ ...lineItemCellSx, width: 76 }}>
+                            {!enabled || readOnly ? (
+                              <Typography component="span" variant="body2" color="text.secondary">
+                                {rateValue > 0 ? `${formatGstRateOption(rateValue)}%` : '–'}
+                              </Typography>
+                            ) : (
+                              <FormControl size="small" fullWidth>
+                                <Select
+                                  value={
+                                    allowedRates.some((rate) => Math.abs(rate - rateValue) < 0.001)
+                                      ? String(rateValue)
+                                      : ''
                                   }
-                                }}
-                                sx={{
-                                  height: 30,
-                                  borderRadius: '6px',
-                                  bgcolor: enabled && !readOnly ? '#FFFFFF' : '#F8FAFC',
-                                  fontSize: '0.8125rem',
-                                  opacity: enabled ? 1 : 0.55,
-                                  '& .MuiOutlinedInput-notchedOutline': { borderColor: '#CBD5E1' },
-                                  '& .MuiSelect-select': { py: 0.25, pr: '28px !important' },
-                                }}
-                                renderValue={(selected) => {
-                                  if (!selected) return '-';
-                                  return `${formatGstRateOption(Number(selected))}%`;
-                                }}
-                              >
-                                <MenuItem value="">
-                                  <em>-</em>
-                                </MenuItem>
-                                {allowedRates.map((rate) => (
-                                  <MenuItem key={rate} value={String(rate)}>
-                                    {formatGstRateOption(rate)}%
+                                  displayEmpty
+                                  onChange={(e) => {
+                                    if (kind === 'igst' || kind === 'cgst') {
+                                      patchLineItemGstRate(item.id, kind, Number(e.target.value || 0));
+                                    }
+                                  }}
+                                  sx={{
+                                    height: 30,
+                                    borderRadius: '6px',
+                                    bgcolor: 'background.paper',
+                                    fontSize: '0.8125rem',
+                                    '& .MuiOutlinedInput-notchedOutline': { borderColor: '#CBD5E1' },
+                                    '& .MuiSelect-select': { py: 0.25, pr: '28px !important' },
+                                  }}
+                                  renderValue={(selected) => {
+                                    if (!selected) return '-';
+                                    return `${formatGstRateOption(Number(selected))}%`;
+                                  }}
+                                >
+                                  <MenuItem value="">
+                                    <em>-</em>
                                   </MenuItem>
-                                ))}
-                              </Select>
-                            </FormControl>
+                                  {allowedRates.map((rate) => (
+                                    <MenuItem key={rate} value={String(rate)}>
+                                      {formatGstRateOption(rate)}%
+                                    </MenuItem>
+                                  ))}
+                                </Select>
+                              </FormControl>
+                            )}
                           </TableCell>
                         );
                         return (
                           <>
-                            {renderRateSelect(
+                            {!isIntraStateGst && renderRateSelect(
                               'igst',
                               Number(item.igstRate || 0),
                               ALLOWED_IGST_RATES,
                               igstEnabled,
                               false
                             )}
-                            {renderRateSelect(
+                            {!isInterStateGst && renderRateSelect(
                               'cgst',
                               Number(item.cgstRate || 0),
                               ALLOWED_CGST_SGST_RATES,
                               cgstEnabled,
                               false
                             )}
-                            {renderRateSelect(
+                            {!isInterStateGst && renderRateSelect(
                               'sgst',
                               Number(item.sgstRate || 0),
                               ALLOWED_CGST_SGST_RATES,
@@ -8818,13 +9036,31 @@ const ExpenseApproval: React.FC = () => {
                             )}
                             <TableCell
                               align="right"
-                              sx={{ ...lineItemCellSx, width: 100, fontVariantNumeric: 'tabular-nums' }}
+                              sx={{ ...lineItemCellSx, width: 84, fontVariantNumeric: 'tabular-nums' }}
                             >
                               {formatDecimal2(taxAmt)}
                             </TableCell>
                           </>
                         );
                       })()}
+                      {voucherData.perLineTds && (
+                        <>
+                          <TableCell align="center" sx={lineItemCellSx}>
+                            <TextField
+                              size="small"
+                              type="number"
+                              fullWidth
+                              value={item.tdsRate || ''}
+                              onChange={(e) => handleUpdateLineItem(item.id, 'tdsRate', normalizeLineItemTdsRate(Number(e.target.value)))}
+                              inputProps={{ min: 0, max: 100, step: 0.01, 'aria-label': `${t('expenseApproval.voucher.perItemTdsRate')} (${index + 1})` }}
+                              sx={lineItemTaxAndDateFieldSx}
+                            />
+                          </TableCell>
+                          <TableCell align="right" sx={lineItemCellSx}>
+                            {formatDecimal2(calcLineItemTds(item))}
+                          </TableCell>
+                        </>
+                      )}
                       <TableCell align="right" sx={lineItemCellSx}>
                         {(!compactPettyCash || lineItems.length > 1) && (
                           <IconButton size="small" onClick={() => handleRemoveLineItem(item.id)} sx={{ p: 0.25 }}>
@@ -8836,7 +9072,7 @@ const ExpenseApproval: React.FC = () => {
                   ))}
                   {lineItems.length === 0 && (
                     <TableRow>
-                      <TableCell colSpan={voucherData.perLineGst ? 11 : 7} align="center">
+                      <TableCell colSpan={(useGeneralVendorLayout ? 6 : 7) + (voucherData.perLineGst ? 1 + Number(!isIntraStateGst) + (isInterStateGst ? 0 : 2) : 0) + (voucherData.perLineTds ? 2 : 0)} align="center">
                         {t('expenseApproval.voucher.lineItemsEmpty')}
                       </TableCell>
                     </TableRow>
@@ -8868,9 +9104,17 @@ const ExpenseApproval: React.FC = () => {
               display: 'flex',
               flexDirection: { xs: 'column', md: 'row' },
               alignItems: { xs: 'flex-start', md: 'flex-end' },
+              mt: useGeneralVendorLayout ? { xs: 0, md: '-45px' } : 0,
               gap: 2,
               '& > .expense-pdf-tax': { flexShrink: 0, mb: 0 },
             }}>
+            <Box sx={{ flex: 1, minWidth: 0, width: '100%' }}>
+            {isStatutoryTaxVoucherForm(voucherData.formType) && (
+              <Typography id={statutoryRemarksHintId} variant="caption" color="text.secondary"
+                sx={{ display: 'block', mb: 1.5 }}>
+                {t('expenseApproval.voucher.statutoryNoAttachmentHint')}
+              </Typography>
+            )}
             <TextField
               label={
                 !showReceiptSection || currentAttachments.length
@@ -8885,16 +9129,16 @@ const ExpenseApproval: React.FC = () => {
               required={
                 showReceiptSection && !currentAttachments.length
               }
-              helperText={
-                isStatutoryTaxVoucherForm(voucherData.formType)
-                  ? t('expenseApproval.voucher.statutoryNoAttachmentHint')
-                  : undefined
-              }
               slotProps={{
-                formHelperText: { sx: { order: -1, mt: 0, mb: 1, mx: 0 } },
+                htmlInput: {
+                  'aria-describedby': isStatutoryTaxVoucherForm(voucherData.formType)
+                    ? statutoryRemarksHintId
+                    : undefined,
+                },
               }}
-              sx={{ ...softFieldSx, flex: 1, minWidth: 0 }}
+              sx={softFieldSx}
             />
+            </Box>
 
             {voucherData.formType === 'tds' && (
             <Box
@@ -9022,7 +9266,7 @@ const ExpenseApproval: React.FC = () => {
                   justifyContent: 'space-between',
                   alignItems: 'baseline',
                   gap: 1,
-                  py: 0.5,
+                  py: 1.1,
                   px: 1,
                   mb: 0.75,
                   borderRadius: '6px',
@@ -9067,6 +9311,7 @@ const ExpenseApproval: React.FC = () => {
                   amount: igstAmount,
                   readOnly: false,
                   enabled: canEnterIgst,
+                  visible: !isIntraStateGst,
                 },
                 {
                   key: 'cgst',
@@ -9077,6 +9322,7 @@ const ExpenseApproval: React.FC = () => {
                   amount: cgstAmount,
                   readOnly: false,
                   enabled: canEnterCgstSgst,
+                  visible: !isInterStateGst,
                 },
                 {
                   key: 'sgst',
@@ -9087,8 +9333,9 @@ const ExpenseApproval: React.FC = () => {
                   amount: sgstAmount,
                   readOnly: true,
                   enabled: canEnterCgstSgst,
+                  visible: !isInterStateGst,
                 },
-              ] as const).map((row) => (
+              ] as const).filter((row) => row.visible).map((row) => (
                 <Box
                   key={row.key}
                   sx={{
@@ -9163,85 +9410,73 @@ const ExpenseApproval: React.FC = () => {
               ))}
 
               <Box sx={{ mt: 0.75, pt: 0.5, borderTop: `1px solid ${EXPENSE_LINE}` }}>
-                <FormControlLabel
-                  control={
-                    <Checkbox
-                      checked={voucherData.tdsEnabled}
-                      onChange={(e) => setVoucherData({ ...voucherData, tdsEnabled: e.target.checked })}
-                      size="small"
-                      sx={{ py: 0 }}
-                    />
-                  }
-                  label={<Typography variant="body2" sx={{ fontWeight: 500, fontSize: '0.8125rem' }}>{t('expenseApproval.voucher.tdsApply')}</Typography>}
-                  sx={{ ml: -0.5, mb: 0, minHeight: 28 }}
-                />
-                <Collapse in={voucherData.tdsEnabled} timeout="auto" unmountOnExit>
-                  <Box sx={{ mt: 0.5 }}>
+                {voucherData.perLineTds ? (
+                  <Stack direction="row" justifyContent="space-between" sx={{ py: 0.5 }}>
+                    <Typography variant="body2">{t('expenseApproval.voucher.perItemTds')} (E)</Typography>
+                    <Typography variant="body2">−{formatDecimal2(tdsAmount)}</Typography>
+                  </Stack>
+                ) : (
+                  <>
                     <FormControlLabel
-                      control={<Checkbox size="small" checked={voucherData.tdsSelectedOnly}
-                        onChange={(_, checked) => setVoucherData(prev => ({ ...prev, tdsSelectedOnly: checked }))} />}
-                      label={t('expenseApproval.voucher.tdsSelectedOnly')}
+                      control={
+                        <Checkbox
+                          checked={voucherData.tdsEnabled}
+                          onChange={(e) => setVoucherData({ ...voucherData, tdsEnabled: e.target.checked })}
+                          size="small"
+                          sx={{ py: 0 }}
+                        />
+                      }
+                      label={<Typography variant="body2" sx={{ fontWeight: 500, fontSize: '0.8125rem' }}>{t('expenseApproval.voucher.tdsApply')}</Typography>}
+                      sx={{ ml: -0.5, mb: 0, minHeight: 28 }}
                     />
-                    {voucherData.tdsSelectedOnly && (
-                      <Box sx={{ mb: 1 }}>
-                        <Box role="group" aria-label={t('expenseApproval.voucher.tdsSelectedOnly')}
-                          sx={{ display: 'grid', maxHeight: 240, overflowY: 'auto', mb: 0.5 }}>
-                          {lineItems.map((item, index) => (
-                            <FormControlLabel key={item.id} sx={{ m: 0, minWidth: 0 }}
-                              control={<Checkbox size="small" checked={item.tdsDeduct === true}
-                                onChange={(_, checked) => setLineItems(previous =>
-                                  previous.map(row => row.id === item.id ? { ...row, tdsDeduct: checked } : row)
-                                )} />}
-                              label={<Typography variant="body2" sx={{ overflowWrap: 'anywhere' }}>
-                                {index + 1}. {item.description || '—'} · {formatDecimal2(item.total)}
-                              </Typography>}
-                            />
-                          ))}
+                    <Collapse in={voucherData.tdsEnabled} timeout="auto" unmountOnExit>
+                      <Box sx={{ mt: 0.5 }}>
+                        {voucherData.tdsSelectedOnly && (
+                          <Typography variant="caption" color="text.secondary">
+                            {t('expenseApproval.voucher.tdsDeductionBase')} {formatDecimal2(tdsDeductionBase)}
+                          </Typography>
+                        )}
+                        <Box
+                          sx={{
+                            display: 'grid',
+                            gridTemplateColumns: { xs: '1fr auto', sm: 'minmax(88px,auto) 88px 1fr' },
+                            gap: 1,
+                            alignItems: 'center' }}
+                        >
+                          <Typography variant="body2" sx={{ fontWeight: 500, gridColumn: { xs: '1 / -1', sm: 'auto' } }}>
+                            TDS (E)
+                          </Typography>
+                          <TextField
+                            size="small"
+                            type="number"
+                            value={voucherData.tdsRate}
+                            onChange={(e) => setVoucherData({ ...voucherData, tdsRate: Number(e.target.value || 0) })}
+                            InputProps={{
+                              endAdornment: <InputAdornment position="end">%</InputAdornment> }}
+                            inputProps={{ min: 0, step: 0.01 }}
+                            sx={{
+                              width: { xs: '100%', sm: 'auto' },
+                              maxWidth: { xs: 120, sm: 'none' },
+                              '& .MuiOutlinedInput-root': {
+                                borderRadius: '10px',
+                                bgcolor: (theme) => alpha(theme.palette.text.primary, 0.03),
+                                '& fieldset': { borderColor: (theme) => alpha(theme.palette.text.primary, 0.08) } } }}
+                          />
+                          <Typography
+                            variant="body2"
+                            sx={{
+                              textAlign: 'right',
+                              fontVariantNumeric: 'tabular-nums',
+                              color: 'text.secondary',
+                              fontWeight: 500 }}
+                          >
+                            −{formatDecimal2(tdsAmount)}
+                          </Typography>
                         </Box>
-                        <Typography variant="caption" color="text.secondary">
-                          {t('expenseApproval.voucher.tdsDeductionBase')} {formatDecimal2(tdsDeductionBase)}
-                        </Typography>
                       </Box>
-                    )}
-                    <Box
-                      sx={{
-                        display: 'grid',
-                        gridTemplateColumns: { xs: '1fr auto', sm: 'minmax(88px,auto) 88px 1fr' },
-                        gap: 1,
-                        alignItems: 'center' }}
-                    >
-                      <Typography variant="body2" sx={{ fontWeight: 500, gridColumn: { xs: '1 / -1', sm: 'auto' } }}>
-                        TDS (E)
-                      </Typography>
-                      <TextField
-                        size="small"
-                        type="number"
-                        value={voucherData.tdsRate}
-                        onChange={(e) => setVoucherData({ ...voucherData, tdsRate: Number(e.target.value || 0) })}
-                        InputProps={{
-                          endAdornment: <InputAdornment position="end">%</InputAdornment> }}
-                        inputProps={{ min: 0, step: 0.01 }}
-                        sx={{
-                          width: { xs: '100%', sm: 'auto' },
-                          maxWidth: { xs: 120, sm: 'none' },
-                          '& .MuiOutlinedInput-root': {
-                            borderRadius: '10px',
-                            bgcolor: (theme) => alpha(theme.palette.text.primary, 0.03),
-                            '& fieldset': { borderColor: (theme) => alpha(theme.palette.text.primary, 0.08) } } }}
-                      />
-                      <Typography
-                        variant="body2"
-                        sx={{
-                          textAlign: 'right',
-                          fontVariantNumeric: 'tabular-nums',
-                          color: 'text.secondary',
-                          fontWeight: 500 }}
-                      >
-                        −{formatDecimal2(tdsAmount)}
-                      </Typography>
-                    </Box>
-                  </Box>
-                </Collapse>
+                    </Collapse>
+                  </>
+                )}
                 {autoDiscountAmount > 0 ? (
                   <Box
                     sx={{
@@ -9254,7 +9489,7 @@ const ExpenseApproval: React.FC = () => {
                   >
                     <Typography variant="body2" sx={{ fontWeight: 500, fontSize: '0.8125rem', gridColumn: { xs: '1 / -1', sm: 'auto' } }}>
                       {t('expenseApproval.voucher.autoDiscount')}
-                      {!voucherData.tdsEnabled ? ' (E)' : ''}
+                      {!voucherData.tdsEnabled && !voucherData.perLineTds ? ' (E)' : ''}
                     </Typography>
                     <Typography
                       variant="caption"
@@ -9857,7 +10092,7 @@ const ExpenseApproval: React.FC = () => {
                 color="error"
                 disableElevation
                 startIcon={<DeleteIcon fontSize="small" />}
-                onClick={() => handleDeleteExpense(selectedExpense.id)}
+                onClick={() => handleDeleteExpense(selectedExpense)}
                 disabled={deleteGuard.disabled}
               >
                 {t('common.delete')}
@@ -9894,6 +10129,7 @@ const ExpenseApproval: React.FC = () => {
           elevation={0}
           ref={expensePdfRef}
           className="expense-pdf-root"
+          lang={i18n.language}
           sx={{
             ...mvsBodyCardSx,
             mb: 3,
@@ -10243,6 +10479,7 @@ const ExpenseApproval: React.FC = () => {
                 }}
               >
                 <Box
+                  className="expense-pdf-request-row"
                   sx={{
                     display: 'grid',
                     gridTemplateColumns: `${EXPENSE_KV_LABEL_WIDTH_PX}px minmax(0, 1fr)`,
@@ -10268,6 +10505,7 @@ const ExpenseApproval: React.FC = () => {
                     {t('expenseApproval.columns.requester')}
                 </Box>
                   <Box
+                    className="expense-pdf-request-fields"
                     sx={{
                       display: 'grid',
                       gridTemplateColumns: {
@@ -10361,6 +10599,7 @@ const ExpenseApproval: React.FC = () => {
                   </Box>
                 </Box>
                 <Box
+                  className="expense-pdf-request-row"
                   sx={{
                     display: 'grid',
                     gridTemplateColumns: `${EXPENSE_KV_LABEL_WIDTH_PX}px minmax(0, 1fr)`,
@@ -10888,7 +11127,12 @@ const ExpenseApproval: React.FC = () => {
                             >
                               {item.description || '-'}
                             </ClampText>
-                            {taxSummary.tdsEnabled && meta.tdsSelectedOnly === true && item.tdsDeduct === true && (
+                            {taxSummary.tdsEnabled && meta.perLineTds === true && Number(item.tdsRate) > 0 && (
+                              <Typography variant="caption" display="block" color="text.secondary">
+                                TDS {formatDecimal2(normalizeLineItemTdsRate(Number(item.tdsRate)))}% · {formatDecimal2(calcLineItemTds(item))}
+                              </Typography>
+                            )}
+                            {taxSummary.tdsEnabled && meta.perLineTds !== true && meta.tdsSelectedOnly === true && item.tdsDeduct === true && (
                               <Typography variant="caption" display="block" color="text.secondary">
                                 {t('expenseApproval.voucher.tdsApply')}
                               </Typography>
@@ -11213,7 +11457,7 @@ const ExpenseApproval: React.FC = () => {
                       </TableRow>
                     ) : allowsVoucherItemTaxes(detailFormType) && (<>
                     <TableRow sx={{ bgcolor: EXPENSE_HEADER_BG }}>
-                      <TableCell sx={{ color: EXPENSE_HEADER_FG, fontWeight: 600 }}>
+                      <TableCell data-expense-pdf-merge-label sx={{ color: EXPENSE_HEADER_FG, fontWeight: 600 }}>
                         {t('expenseApproval.voucher.taxSubtotal')}
                       </TableCell>
                       <TableCell />
@@ -11241,14 +11485,14 @@ const ExpenseApproval: React.FC = () => {
                     {taxSummary.tdsEnabled ? (
                       <TableRow>
                         <TableCell>
-                          TDS (E)
-                          {meta.tdsSelectedOnly === true && (
+                          {meta.perLineTds === true ? t('expenseApproval.voucher.perItemTds') : 'TDS'} (E)
+                          {meta.perLineTds !== true && meta.tdsSelectedOnly === true && (
                             <Typography variant="caption" display="block" color="text.secondary">
                               {t('expenseApproval.voucher.tdsDeductionBase')} {formatDecimal2(selectedTdsBase(selectedExpense.items || []))}
                             </Typography>
                           )}
                         </TableCell>
-                        <TableCell align="center" sx={{ color: 'text.secondary' }}>{taxSummary.tdsRate}%</TableCell>
+                        <TableCell align="center" sx={{ color: 'text.secondary' }}>{meta.perLineTds === true ? '—' : `${taxSummary.tdsRate}%`}</TableCell>
                         <TableCell align="right" sx={expenseAmountCellSx}>
                           −{formatDecimal2(taxSummary.tdsAmount)}
                         </TableCell>
@@ -11268,7 +11512,7 @@ const ExpenseApproval: React.FC = () => {
                     ) : null}
                     </>)}
                     <TableRow className="expense-pdf-grand-row" sx={{ bgcolor: EXPENSE_TOTAL_BG }}>
-                      <TableCell className="expense-pdf-grand" sx={{ fontWeight: 700, borderBottom: 'none', color: EXPENSE_TOTAL_FG }}>
+                      <TableCell data-expense-pdf-merge-label className="expense-pdf-grand" sx={{ fontWeight: 700, borderBottom: 'none', color: EXPENSE_TOTAL_FG }}>
                         {t(detailFormType === 'petty_cash' ? 'expenseApproval.pettyCash.requestAmount'
                           : detailFormType === 'salary_advance' ? 'expenseApproval.voucher.salaryAdvancePayable'
                             : 'expenseApproval.voucher.grandTotal')}
@@ -11292,7 +11536,7 @@ const ExpenseApproval: React.FC = () => {
                         {remittanceEntries.length > 0
                           ? remittanceEntries.map((row, index) => (
                               <TableRow key={`${row.timestamp || 'remit'}-${index}`}>
-                                <TableCell sx={{ whiteSpace: 'nowrap' }}>
+                                <TableCell data-expense-pdf-merge-label>
                                   {t('expenseApproval.detail.paidAmount')} {formatRemittanceDateTime(row.timestamp)}
                                 </TableCell>
                                 <TableCell />
@@ -11303,7 +11547,7 @@ const ExpenseApproval: React.FC = () => {
                             ))
                           : (
                             <TableRow>
-                              <TableCell>{t('expenseApproval.detail.paidAmount')}</TableCell>
+                              <TableCell data-expense-pdf-merge-label>{t('expenseApproval.detail.paidAmount')}</TableCell>
                               <TableCell />
                               <TableCell align="right" sx={expenseAmountCellSx}>
                                 {displayExpenseCurrency(selectedExpense.currency)}{' '}
@@ -11312,7 +11556,7 @@ const ExpenseApproval: React.FC = () => {
                             </TableRow>
                           )}
                         <TableRow>
-                          <TableCell sx={{ fontWeight: 700 }}>
+                          <TableCell data-expense-pdf-merge-label sx={{ fontWeight: 700 }}>
                             {t('expenseApproval.detail.remainingAmount')}
                           </TableCell>
                           <TableCell />
@@ -11516,7 +11760,7 @@ const ExpenseApproval: React.FC = () => {
                   variant="outlined"
                   color="error"
                   startIcon={<DeleteIcon />}
-                  onClick={() => handleDeleteExpense(selectedExpense.id)}
+                  onClick={() => handleDeleteExpense(selectedExpense)}
                   disabled={deleteGuard.disabled}
                 >
                   {t('common.delete')}
@@ -12054,7 +12298,7 @@ const ExpenseApproval: React.FC = () => {
                 aria-label={t('common.delete')}
                 size="small"
                 disabled={deleteGuard.disabled}
-                onClick={() => handleDeleteExpense(expense.id)}
+                onClick={() => handleDeleteExpense(expense)}
                 sx={{ color: 'text.secondary', '&:hover': { color: 'error.main' } }}
               >
                 <DeleteIcon fontSize="small" />
@@ -12097,7 +12341,7 @@ const ExpenseApproval: React.FC = () => {
                     {...params}
                     label={t('expenseApproval.filters.company')}
                     placeholder={t(companyFilterId === undefined ? 'common.loading' : 'expenseApproval.filters.allCompanies')}
-                    InputLabelProps={{ shrink: true }}
+                    InputLabelProps={{ shrink: true, style: { backgroundColor: 'transparent' } }}
                   />
                 )}
                 sx={rootCompanyAutocompleteSx}
@@ -12193,6 +12437,9 @@ const ExpenseApproval: React.FC = () => {
             width: { xs: '100%', sm: 180 },
             ...mvsSearchFieldSx,
             ...mvsFilterFieldHeightSx,
+            '& .MuiInputLabel-root.MuiInputLabel-outlined.MuiInputLabel-shrink': {
+              bgcolor: 'transparent',
+            },
           }}
         >
           {summaryMonthOptions.map((period) => (
