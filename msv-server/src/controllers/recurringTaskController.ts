@@ -13,7 +13,8 @@ import {
 } from '../models';
 import { findBoardForUser } from './workBoardController';
 import sequelize from '../config/database';
-import { DataTypes } from 'sequelize';
+import { DataTypes, type Transaction } from 'sequelize';
+import { inheritRecurringTemplateAssignments } from '../services/recurringTemplateAssignments';
 import path from 'path';
 import fs from 'fs';
 import { ensureUploadRoot } from '../utils/uploadPath';
@@ -51,10 +52,11 @@ const SAMPLE_TEMPLATES: Array<{
 ];
 
 /** 샘플 템플릿 코드를 SAMPLE_TEMPLATES 순서로 sort_order 맞춤 */
-async function syncSampleTemplateSortOrder(boardId: number) {
+async function syncSampleTemplateSortOrder(boardId: number, transaction?: Transaction) {
   const rows = await RecurringTaskTemplate.findAll({
     where: { board_id: boardId, is_active: true },
     attributes: ['id', 'code', 'sort_order'],
+    transaction,
   });
   const byCode = new Map(
     rows
@@ -66,7 +68,7 @@ async function syncSampleTemplateSortOrder(boardId: number) {
     const row = byCode.get(sample.code.toUpperCase());
     if (!row) continue;
     if (Number(row.sort_order) !== order) {
-      await row.update({ sort_order: order });
+      await row.update({ sort_order: order }, { transaction });
     }
     order += 1;
   }
@@ -493,29 +495,33 @@ export const createRecurringTemplate = async (req: RequestWithUser, res: Respons
       return res.status(400).json({ success: false, message: '유효한 연간 마감 월과 일을 입력하세요.' });
     }
 
-    const maxOrder =
-      (await RecurringTaskTemplate.max('sort_order', { where: { board_id: board.id } })) ?? -1;
+    const row = await sequelize.transaction(async (transaction) => {
+      const maxOrder =
+        (await RecurringTaskTemplate.max('sort_order', { where: { board_id: board.id }, transaction })) ?? -1;
 
-    const row = await RecurringTaskTemplate.create({
-      tenant_id: board.tenant_id,
-      company_id: board.company_id,
-      board_id: board.id,
-      name: name.slice(0, 200),
-      code: req.body.code ? String(req.body.code).trim().slice(0, 50) : null,
-      description: req.body.description ? String(req.body.description).trim() : null,
-      category: req.body.category ? String(req.body.category).trim().slice(0, 100) : null,
-      frequency,
-      annual_due_month: annualDueMonth,
-      default_priority: String(req.body.default_priority || 'medium').slice(0, 20),
-      default_due_day:
-        req.body.default_due_day != null && Number(req.body.default_due_day) > 0
-          ? Math.min(31, Number(req.body.default_due_day))
-          : null,
-      requires_attachment: Boolean(req.body.requires_attachment),
-      requires_verification: Boolean(req.body.requires_verification),
-      sort_order: Number(maxOrder) + 1,
-      is_active: true,
-      created_by: req.user!.id,
+      const template = await RecurringTaskTemplate.create({
+        tenant_id: board.tenant_id,
+        company_id: board.company_id,
+        board_id: board.id,
+        name: name.slice(0, 200),
+        code: req.body.code ? String(req.body.code).trim().slice(0, 50) : null,
+        description: req.body.description ? String(req.body.description).trim() : null,
+        category: req.body.category ? String(req.body.category).trim().slice(0, 100) : null,
+        frequency,
+        annual_due_month: annualDueMonth,
+        default_priority: String(req.body.default_priority || 'medium').slice(0, 20),
+        default_due_day:
+          req.body.default_due_day != null && Number(req.body.default_due_day) > 0
+            ? Math.min(31, Number(req.body.default_due_day))
+            : null,
+        requires_attachment: Boolean(req.body.requires_attachment),
+        requires_verification: Boolean(req.body.requires_verification),
+        sort_order: Number(maxOrder) + 1,
+        is_active: true,
+        created_by: req.user!.id,
+      }, { transaction });
+      await inheritRecurringTemplateAssignments(board, [template.id], req.user!.id, transaction);
+      return template;
     });
 
     res.status(201).json({ success: true, data: row });
@@ -647,39 +653,44 @@ export const seedRecurringSampleTemplates = async (req: RequestWithUser, res: Re
     }
     const board = loaded.board!;
 
-    const existing = await RecurringTaskTemplate.findAll({
-      where: { board_id: board.id },
-      attributes: ['code', 'name'],
-      paranoid: false,
-    });
-    const existingCodes = new Set(
-      existing.map((r) => String(r.code || '').toUpperCase()).filter(Boolean)
-    );
-
-    const created = [];
-    let order =
-      Number((await RecurringTaskTemplate.max('sort_order', { where: { board_id: board.id } })) ?? -1) +
-      1;
-    for (const sample of SAMPLE_TEMPLATES) {
-      if (existingCodes.has(sample.code)) continue;
-      const row = await RecurringTaskTemplate.create({
-        tenant_id: board.tenant_id,
-        company_id: board.company_id,
-        board_id: board.id,
-        name: sample.name,
-        code: sample.code,
-        category: sample.category,
-        frequency: sample.frequency,
-        requires_attachment: Boolean(sample.requires_attachment),
-        requires_verification: Boolean(sample.requires_verification),
-        sort_order: order++,
-        is_active: true,
-        created_by: req.user!.id,
+    const created = await sequelize.transaction(async (transaction) => {
+      const existing = await RecurringTaskTemplate.findAll({
+        where: { board_id: board.id },
+        attributes: ['code', 'name'],
+        paranoid: false,
+        transaction,
       });
-      created.push(row);
-    }
+      const existingCodes = new Set(
+        existing.map((r) => String(r.code || '').toUpperCase()).filter(Boolean)
+      );
 
-    await syncSampleTemplateSortOrder(board.id);
+      const templates = [];
+      let order =
+        Number((await RecurringTaskTemplate.max('sort_order', { where: { board_id: board.id }, transaction })) ?? -1) +
+        1;
+      for (const sample of SAMPLE_TEMPLATES) {
+        if (existingCodes.has(sample.code)) continue;
+        const row = await RecurringTaskTemplate.create({
+          tenant_id: board.tenant_id,
+          company_id: board.company_id,
+          board_id: board.id,
+          name: sample.name,
+          code: sample.code,
+          category: sample.category,
+          frequency: sample.frequency,
+          requires_attachment: Boolean(sample.requires_attachment),
+          requires_verification: Boolean(sample.requires_verification),
+          sort_order: order++,
+          is_active: true,
+          created_by: req.user!.id,
+        }, { transaction });
+        templates.push(row);
+      }
+
+      await inheritRecurringTemplateAssignments(board, templates.map((template) => template.id), req.user!.id, transaction);
+      await syncSampleTemplateSortOrder(board.id, transaction);
+      return templates;
+    });
 
     res.json({ success: true, data: created, message: `${created.length}개 샘플 템플릿을 추가했습니다.` });
   } catch (error: any) {

@@ -366,6 +366,7 @@ const ProjectDetailPage: React.FC = () => {
   const [companyUsers, setCompanyUsers] = useState<any[]>([]);
   const [savingInvite, setSavingInvite] = useState(false);
   const [completingProject, setCompletingProject] = useState(false);
+  const [deletingProject, setDeletingProject] = useState(false);
   const [changingManagerId, setChangingManagerId] = useState<number | null>(null);
 
   const [createOpen, setCreateOpen] = useState(false);
@@ -551,6 +552,12 @@ const ProjectDetailPage: React.FC = () => {
   const canCompleteProject =
     canEditProjectMeta && projectStatus !== 'completed' && projectStatus !== 'cancelled';
   const currentManagerId = Number(project?.project_manager || project?.manager?.id || 0);
+  const canDeleteProject = Boolean(project && (
+    user?.role === 'root' ||
+    (user?.id && user.role !== 'audit' && (
+      currentManagerId === Number(user.id) || (menuFlags.canDelete && project.my_role === 'owner')
+    ))
+  ));
 
   const runCompleteProject = async () => {
     if (!canCompleteProject || completingProject) return;
@@ -591,6 +598,33 @@ const ProjectDetailPage: React.FC = () => {
     }, {
       title: t('projectManagement.confirm.completeTitle'),
       confirmText: t('projectManagement.actions.complete'),
+    });
+  };
+
+  const confirmDeleteProject = () => {
+    if (!canDeleteProject || deletingProject) return;
+    showConfirm(t('projectManagement.confirm.deleteMessage'), async () => {
+      setDeletingProject(true);
+      try {
+        const response = await projectService.deleteProject(id);
+        if (!response.success) {
+          showErrorPopup(
+            response.message || t('projectManagement.errors.deleteFailed'),
+            t('projectManagement.errors.deleteTitle')
+          );
+          return;
+        }
+        showSuccessPopup(t('projectManagement.messages.deleted'));
+        navigate(MENU_ROUTE, { replace: true });
+      } catch (error) {
+        showErrorPopup(error, t('projectManagement.errors.deleteTitle'));
+      } finally {
+        setDeletingProject(false);
+      }
+    }, {
+      title: t('projectManagement.confirm.deleteTitle'),
+      confirmText: t('common.delete'),
+      confirmColor: 'error',
     });
   };
 
@@ -1177,6 +1211,17 @@ const ProjectDetailPage: React.FC = () => {
                 sx={mvsBodyOutlinedBtnSx}
               >
                 {t('projectManagement.detail.addMember')}
+              </Button>
+            )}
+            {canDeleteProject && (
+              <Button
+                variant="outlined"
+                color="error"
+                startIcon={<DeleteIcon sx={{ fontSize: 18 }} />}
+                onClick={confirmDeleteProject}
+                disabled={deletingProject}
+              >
+                {t('projectManagement.confirm.deleteTitle')}
               </Button>
             )}
           </>

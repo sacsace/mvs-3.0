@@ -1,5 +1,5 @@
 import { Response } from 'express';
-import { RequestWithUser } from '../types';
+import { AuthRequest, RequestWithUser } from '../types';
 import { Project, ProjectMember, User } from '../models';
 import { DataTypes, Op } from 'sequelize';
 import sequelize from '../config/database';
@@ -17,6 +17,7 @@ import {
   PROJECT_MEMBER_ROLES,
 } from '../services/projectMembershipService';
 import { pushNotification } from './notificationController';
+import { requireMenuPermission } from '../middleware/menuPermission';
 
 const memberUserAttrs = ['id', 'username', 'email', 'department', 'position', 'avatar_url'];
 
@@ -495,14 +496,24 @@ export const updateProject = async (req: RequestWithUser, res: Response) => {
   }
 };
 
-export const deleteProject = async (req: RequestWithUser, res: Response) => {
+export const deleteProject = async (req: AuthRequest, res: Response) => {
   try {
-    const { project, membership, asAdmin } = await getProjectWithAccessOrThrow(
+    const user = req.user!;
+    if (user.role === 'audit') {
+      return res.status(403).json({ success: false, message: '프로젝트를 삭제할 권한이 없습니다.' });
+    }
+    const { project, membership } = await getProjectWithAccessOrThrow(
       Number(req.params.id),
-      req.user!
+      user
     );
-    if (!asAdmin && membership?.role !== 'owner') {
-      return res.status(403).json({ success: false, message: 'Owner만 프로젝트를 비활성화할 수 있습니다.' });
+    if (user.role !== 'root' && Number(project.project_manager) !== Number(user.id)) {
+      if (membership?.role !== 'owner') {
+        return res.status(403).json({ success: false, message: '프로젝트를 삭제할 권한이 없습니다.' });
+      }
+      // 기존 프로젝트 소유자에게는 기존 메뉴 권한을 그대로 적용한다.
+      let allowed = false;
+      await requireMenuPermission('/work/project-management', 'can_delete')(req, res, () => { allowed = true; });
+      if (!allowed) return;
     }
     await project.update({ is_active: false });
     res.json({ success: true, message: '프로젝트가 비활성화되었습니다.' });

@@ -104,6 +104,7 @@ function normalizeStatus(status: string): string {
 type ProjectMemberFace = {
   id: number;
   name: string;
+  role?: string;
   avatarUrl?: string;
 };
 
@@ -511,6 +512,7 @@ const ProjectManagement: React.FC = () => {
                   acc.push({
                     id,
                     name,
+                    role: m.role,
                     avatarUrl: m?.user?.avatar_url ? String(m.user.avatar_url) : undefined,
                   });
                   return acc;
@@ -815,15 +817,23 @@ const ProjectManagement: React.FC = () => {
     }
   };
 
-  const handleDelete = (id: number, e?: React.MouseEvent) => {
+  const canDeleteProject = (project: ProjectRow) =>
+    user?.role === 'root' ||
+    Boolean(user?.id && user.role !== 'audit' && (
+      Number(project.manager_id) === Number(user.id) ||
+      (menuFlags.canDelete && project.members.some((member) => member.id === Number(user.id) && member.role === 'owner'))
+    ));
+
+  const handleDelete = (project: ProjectRow, e?: React.MouseEvent) => {
     e?.stopPropagation();
-    if (!menuFlags.canDelete) return;
+    if (!canDeleteProject(project)) return;
     showConfirm(
       t('projectManagement.confirm.deleteMessage'),
       async () => {
         try {
-          const response = await projectService.deleteProject(id);
+          const response = await projectService.deleteProject(project.id);
           if (response.success) {
+            setProjects((previous) => previous.filter((row) => row.id !== project.id));
             showSuccessPopup(t('projectManagement.messages.deleted'));
             void loadProjects({ silent: true });
           } else {
@@ -1081,7 +1091,7 @@ const ProjectManagement: React.FC = () => {
                             project={project}
                             index={projectIndex}
                             canEdit={menuFlags.canEdit}
-                            canDelete={menuFlags.canDelete}
+                            canDelete={canDeleteProject(project)}
                             reorderDisabledReason={reorderDisabledReason}
                             dragHint={t('projectManagement.dragReorder')}
                             noEditPermission={t('projectManagement.noEditPermission')}
@@ -1102,7 +1112,7 @@ const ProjectManagement: React.FC = () => {
                             overdue={overdue}
                             onOpen={() => navigate(`/work/project-management/${project.id}`)}
                             onEdit={(e) => handleOpenDialog(project, e)}
-                            onDelete={(e) => handleDelete(project.id, e)}
+                            onDelete={(e) => handleDelete(project, e)}
                           />
                         );
                       })}

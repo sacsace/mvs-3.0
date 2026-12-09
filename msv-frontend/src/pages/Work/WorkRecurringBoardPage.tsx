@@ -889,7 +889,7 @@ const WorkRecurringBoardPage: React.FC<{ board: BoardProp }> = ({ board }) => {
           showErrorPopup(res?.message || tr('errors.saveFailed'), t('workBoards.title'));
           return;
         }
-        setTemplates((prev) => [...prev, res.data]);
+        await loadOverview();
         showSuccessToast(tr('success.templateCreated'));
       }
       setTemplateDialogOpen(false);
@@ -939,16 +939,7 @@ const WorkRecurringBoardPage: React.FC<{ board: BoardProp }> = ({ board }) => {
       }
       const created = Array.isArray(res.data) ? res.data : [];
       if (created.length > 0) {
-        setTemplates((prev) => {
-          const codes = new Set(prev.map((p) => String(p.code || '').toUpperCase()).filter(Boolean));
-          const next = [...prev];
-          for (const row of created) {
-            const code = String(row.code || '').toUpperCase();
-            if (code && codes.has(code)) continue;
-            next.push(row);
-          }
-          return next;
-        });
+        await loadOverview();
       }
       showSuccessToast(tr('success.samplesSeeded', { count: created.length }));
     } catch (e) {

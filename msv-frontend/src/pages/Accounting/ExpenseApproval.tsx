@@ -6350,7 +6350,9 @@ const ExpenseApproval: React.FC = () => {
         </Button>
         {images.length === 0 && (
           <Typography variant="caption" color="text.secondary">
-            {i18n.language.startsWith('ko') ? '댓글 입력칸에 이미지 붙여넣기 가능' : 'You can also paste images into the comment field.'}
+            {i18n.language.startsWith('ko')
+              ? '이미지를 Ctrl+C로 복사한 뒤 댓글 입력칸에 Ctrl+V로 붙여넣으면 첨부됩니다.'
+              : 'Copy an image with Ctrl+C, then paste it into the comment field with Ctrl+V to attach it.'}
           </Typography>
         )}
         {images.map((image, index) => (

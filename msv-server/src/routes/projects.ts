@@ -241,7 +241,6 @@ router.put(
 router.delete(
   '/:id',
   restrictAuditToReadOnly,
-  requireMenuPermission(MENU_PROJECT_MANAGEMENT, 'can_delete'),
   deleteProject
 );
 
