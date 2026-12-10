@@ -1,9 +1,26 @@
-import { createHmac } from 'node:crypto';
+import { createHmac, randomUUID } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import jwt from 'jsonwebtoken';
 import type { RequestHandler } from 'express';
 import { env } from '../config/env';
+import { buildDocumentDownloadFilename } from './documentDownloadFilename';
+
+export const REMITTANCE_PROOF_DIRECTORY = 'expense-remittance-proofs';
+
+export function buildRemittanceProofFilename(expenseId: string, originalName: string): string {
+  const originalExtension = path.extname(originalName);
+  const extension = expenseReceiptExtension(originalName).replace(/[^a-z0-9]/g, '').slice(0, 5) || 'bin';
+  const stem = buildDocumentDownloadFilename({
+    code: 'RT', companyName: `PV-${expenseId}`, detail: path.basename(originalName, originalExtension),
+  });
+  const suffix = `_${randomUUID().slice(0, 13)}.${extension}`;
+  // bank_transfer_reference stores the entire relative path in VARCHAR(100).
+  const stemBudget = 100 - REMITTANCE_PROOF_DIRECTORY.length - 1 - suffix.length;
+  const shortened = Array.from(stem).slice(0, stemBudget).join('').trimEnd();
+  const name = shortened.endsWith(')') ? shortened : `${Array.from(shortened).slice(0, stemBudget - 1).join('').trimEnd()})`;
+  return name + suffix;
+}
 
 const receiptKey = () => createHmac('sha256', env.JWT_SECRET).update('mvs:expense-receipt-upload:v1').digest();
 

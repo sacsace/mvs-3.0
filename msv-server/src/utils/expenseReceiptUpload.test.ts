@@ -1,8 +1,15 @@
 import type { Request, Response } from 'express';
-import { authenticateExpenseReceiptUpload, createExpenseReceiptToken, expenseReceiptExtension } from './expenseReceiptUpload';
+import { authenticateExpenseReceiptUpload, buildRemittanceProofFilename, createExpenseReceiptToken, expenseReceiptExtension, REMITTANCE_PROOF_DIRECTORY } from './expenseReceiptUpload';
 import { buildDocumentDownloadFilename } from './documentDownloadFilename';
 
 describe('expense receipt upload', () => {
+  test('keeps a long remittance proof path within the payment reference column limit', () => {
+    const original = `${'송금 확인증 '.repeat(40)}.JPEG`;
+    const filename = buildRemittanceProofFilename('1234567890', original);
+    expect(Array.from(`${REMITTANCE_PROOF_DIRECTORY}/${filename}`)).toHaveLength(100);
+    expect(filename).toMatch(/^\d{8}_RT \(PV-1234567890\).*_[0-9a-f-]{13}\.jpg$/);
+    expect(buildRemittanceProofFilename('1234567890', original)).not.toBe(filename);
+  });
   test('stops requests without a receipt token before multipart handling', () => {
     const next = jest.fn();
     const res = { status: jest.fn().mockReturnThis(), json: jest.fn(), locals: {} };

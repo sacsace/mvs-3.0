@@ -37,7 +37,7 @@ import {
   invoiceMatchesAssignedScope,
 } from '../services/workAssigneeScope';
 import { finalizeExpenseReceiptFilename } from '../utils/documentDownloadFilename';
-import { createExpenseReceiptToken } from '../utils/expenseReceiptUpload';
+import { createExpenseReceiptToken, REMITTANCE_PROOF_DIRECTORY } from '../utils/expenseReceiptUpload';
 import { getUploadRoot } from '../utils/uploadPath';
 import { resolveRequestCompanyId } from '../utils/resolveRequestCompanyId';
 import { readPettyCashSpendingReport } from '../services/pettyCashSpendingReport';
@@ -5127,7 +5127,7 @@ export const completeExpensePayment = async (req: RequestWithUser, res: Response
     }
 
     const proofPath = path
-      .join('expense-remittance-proofs', proofFile.filename)
+      .join(REMITTANCE_PROOF_DIRECTORY, proofFile.filename)
       .replace(/\\/g, '/');
     const paidAfter = roundExpensePayment(expense, paidBefore + requestedAmount);
     const isFullPayment = requestedAmount >= remaining - 0.001;

@@ -1,7 +1,6 @@
 import { Router } from 'express';
 import { randomUUID } from 'node:crypto';
-import { authenticateExpenseReceiptUpload, expenseReceiptExtension, validateExpenseReceiptFiles } from '../utils/expenseReceiptUpload';
-import { buildDocumentDownloadFilename } from '../utils/documentDownloadFilename';
+import { authenticateExpenseReceiptUpload, buildRemittanceProofFilename, REMITTANCE_PROOF_DIRECTORY, validateExpenseReceiptFiles } from '../utils/expenseReceiptUpload';
 import { searchHsnSac } from '../controllers/hsnSacController';
 import {
   addPettyCashExpense, createPettyCashReceiptUpload, downloadPettyCashReceipt,
@@ -178,7 +177,7 @@ const receiptUpload = multer({
 const remittanceProofStorage = multer.diskStorage({
   destination: (_req, _file, cb) => {
     try {
-      cb(null, ensureUploadSubdir('expense-remittance-proofs'));
+      cb(null, ensureUploadSubdir(REMITTANCE_PROOF_DIRECTORY));
     } catch (error) {
       cb(error as Error, '');
     }
@@ -190,11 +189,7 @@ const remittanceProofStorage = multer.diskStorage({
     } catch {
       // keep original
     }
-    const ext = path.extname(original);
-    const stem = buildDocumentDownloadFilename({
-      code: 'RT', companyName: `PV-${req.params.id}`, detail: path.basename(original, ext),
-    });
-    cb(null, `${stem}_${randomUUID().slice(0, 13)}.${expenseReceiptExtension(original)}`);
+    cb(null, buildRemittanceProofFilename(req.params.id, original));
   }
 });
 const remittanceProofUpload = multer({
