@@ -294,7 +294,9 @@ const PayrollExcelGrid: React.FC<Props> = ({
       oldRow: PayrollGridRow,
       options?: { notifySuccess?: boolean; reload?: boolean }
     ) => {
-      const next = { ...newRow };
+      const next = Number(newRow.unpaid_leave) !== Number(oldRow.unpaid_leave)
+        ? patchPayrollRowField(newRow, 'unpaid_leave', newRow.unpaid_leave, prefs.customColumns)
+        : { ...newRow };
       const prev = oldRow;
       const prevOt = roundOtHour(Number(prev.day_ot_hour) || 0);
       const nextOt = roundOtHour(Number(next.day_ot_hour) || 0);
@@ -363,7 +365,7 @@ const PayrollExcelGrid: React.FC<Props> = ({
         salary_advance_installments: res.data.extra_fields.salary_advance_installments,
       } : row;
     },
-    [companyId, onError, onReload, onSuccess, recalcCtx, salaryRatios, t]
+    [companyId, onError, onReload, onSuccess, prefs.customColumns, recalcCtx, salaryRatios, t]
   );
 
   const processRowUpdate = useCallback(

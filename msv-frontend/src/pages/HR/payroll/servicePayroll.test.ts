@@ -1,4 +1,16 @@
 import { gridRowToPayload, payrollRecordToGridRow, recalculatePayrollRow, resolvePayslipProratedPackageParts } from './payrollGridUtils';
+import { patchPayrollRowField } from './payrollGridCellEdit';
+
+test('saves adjusted unpaid leave and worked days for daily-wage payroll', () => {
+  const row = payrollRecordToGridRow({
+    payroll_period: '2026-11',
+    basic_salary: 1300,
+    extra_fields: { employment_salary_basis: 'daily', total_day_of_month: 30, days_worked: 24, unpaid_leave: 6 },
+  }, 0);
+  const edited = patchPayrollRowField(row, 'unpaid_leave', 5.5, []);
+  expect(gridRowToPayload(edited).extra_fields).toMatchObject({ unpaid_leave: '5.5', days_worked: '24.5' });
+  expect(patchPayrollRowField(row, 'unpaid_leave', 35, []).unpaid_leave).toBe('30');
+});
 
 test('uses 23 days over a 26-day service pay base in the grid and payslip', () => {
   const row = payrollRecordToGridRow({

@@ -461,23 +461,25 @@ export function buildPayrollGridColumns({
       cellClassName: 'payroll-col-days payroll-col-user-input',
       ...unpaidLeaveEditProps,
       renderCell: onOpenAttendance ? (params) => (
-        <Link
-          component="button"
-          type="button"
-          color="inherit"
-          underline="hover"
-          tabIndex={params.hasFocus ? 0 : -1}
-          aria-label={`${t('payrollManagement.attendanceDetails.open')} (${params.row.employee_name})`}
-          onKeyDown={(event) => {
-            if (event.key === 'Enter' || event.key === ' ') event.stopPropagation();
-          }}
-          onClick={(event) => {
-            event.stopPropagation();
-            onOpenAttendance(params.row);
-          }}
-        >
+        <Stack direction="row" alignItems="center" spacing={0.5} sx={{ height: '100%' }}>
           {formatUnpaidLeaveDisplay(params.value)}
-        </Link>
+          <Tooltip title={t('payrollManagement.attendanceDetails.open')}>
+            <IconButton
+              size="small"
+              tabIndex={params.hasFocus ? 0 : -1}
+              aria-label={`${t('payrollManagement.attendanceDetails.open')} (${params.row.employee_name})`}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' || event.key === ' ') event.stopPropagation();
+              }}
+              onClick={(event) => {
+                event.stopPropagation();
+                onOpenAttendance(params.row);
+              }}
+            >
+              <HistoryIcon sx={{ fontSize: 16 }} />
+            </IconButton>
+          </Tooltip>
+        </Stack>
       ) : undefined,
     }),
     colDef({
