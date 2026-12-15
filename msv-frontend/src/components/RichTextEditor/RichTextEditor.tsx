@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Box, IconButton, Divider, Popover, SxProps, Theme, Tooltip } from '@mui/material';
+import { Box, IconButton, Divider, NativeSelect, Popover, SxProps, Theme, Tooltip } from '@mui/material';
+import { useTranslation } from 'react-i18next';
 import {
   FormatBold,
   FormatItalic,
@@ -42,6 +43,21 @@ import { Color } from '@tiptap/extension-color';
 import { FontFamily } from '@tiptap/extension-font-family';
 import { TextAlign } from '@tiptap/extension-text-align';
 import { Underline } from '@tiptap/extension-underline';
+
+const fontSizes = [10, 11, 12, 13, 14, 16, 18, 20, 22, 24, 28, 32, 36, 40, 48, 56, 64, 72].map(size => `${size}px`);
+
+const SizedTextStyle = TextStyle.extend({
+  addAttributes() {
+    return {
+      ...this.parent?.(),
+      fontSize: {
+        default: null,
+        parseHTML: element => element.style.fontSize || null,
+        renderHTML: ({ fontSize }) => fontSize ? { style: `font-size: ${fontSize}` } : {},
+      },
+    };
+  },
+});
 
 const FONT_COLOR_PRESETS = [
   '#111827',
@@ -276,6 +292,8 @@ const RichTextEditor: React.FC<RichTextEditorProps> = ({
 }) => {
   const imageInputRef = useRef<HTMLInputElement>(null);
   const editorRef = useRef<ReturnType<typeof useEditor>>(null);
+  const { i18n } = useTranslation();
+  const isKorean = i18n.language?.startsWith('ko');
   const [colorAnchor, setColorAnchor] = useState<HTMLElement | null>(null);
 
   const editor = useEditor({
@@ -294,7 +312,7 @@ const RichTextEditor: React.FC<RichTextEditorProps> = ({
       TableRowExtension,
       TableHeaderExtension,
       TableCellExtension,
-      TextStyle,
+      SizedTextStyle,
       Color.configure({ types: [TextStyle.name] }),
       FontFamily,
       TextAlign.configure({
@@ -430,6 +448,7 @@ const RichTextEditor: React.FC<RichTextEditorProps> = ({
   };
 
   const activeFontColor = String(editor?.getAttributes('textStyle')?.color || '#111827');
+  const activeSize = String(editor?.getAttributes('textStyle')?.fontSize || '');
 
   const applyFontColor = (color: string) => {
     if (!editor) return;
@@ -469,6 +488,20 @@ const RichTextEditor: React.FC<RichTextEditorProps> = ({
             borderTopRightRadius: 'inherit',
           }}
         >
+          <NativeSelect
+            value={activeSize}
+            inputProps={{ 'aria-label': isKorean ? '글자 크기' : 'Font size' }}
+            sx={{ mx: 0.5, fontSize: '0.8125rem', minWidth: 72 }}
+            onChange={(event) => {
+              editor.chain().focus()
+                .setMark('textStyle', { fontSize: event.target.value || null })
+                .removeEmptyTextStyle().run();
+            }}
+          >
+            <option value="">{isKorean ? '기본 크기' : 'Default size'}</option>
+            {activeSize && !fontSizes.includes(activeSize) && <option value={activeSize}>{activeSize}</option>}
+            {fontSizes.map(size => <option key={size} value={size}>{size}</option>)}
+          </NativeSelect>
           <ToolbarBtn title="Bold" onClick={() => editor.chain().focus().toggleBold().run()}>
             <FormatBold fontSize="small" />
           </ToolbarBtn>
