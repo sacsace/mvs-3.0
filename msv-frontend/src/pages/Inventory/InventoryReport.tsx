@@ -1,4 +1,5 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import { useReferenceDataStore } from '../../store/referenceDataStore';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
   Box,
   Typography,
@@ -68,6 +69,7 @@ import {
 import { useTranslation } from 'react-i18next';
 import { alpha, useTheme } from '@mui/material/styles';
 import { inventoryService } from '../../services/api';
+import { useStore } from '../../store';
 import { UTILS } from '../../constants';
 import { useMenuRoutePermissionFlags } from '../../hooks/useMenuRoutePermissionFlags';
 
@@ -193,12 +195,45 @@ function formatTransactionCreator(tx: TxRow): string {
   return '—';
 }
 
+const emptyStats: InventoryStats = {
+  totalProducts: 0, totalValue: 0, lowStockItems: 0, outOfStockItems: 0, averageTurnover: 0,
+};
+
 const InventoryReport: React.FC = () => {
   const { t, i18n } = useTranslation();
   const theme = useTheme();
   const locale = i18n.language?.startsWith('en') ? 'en-US' : 'ko-KR';
   const sortLocale = i18n.language?.startsWith('en') ? 'en' : 'ko';
   const menuFlags = useMenuRoutePermissionFlags(INVENTORY_REPORT_MENU_ROUTES);
+  const user = useStore(state => state.user);
+  const isRoot = user?.role === 'root';
+  const loginCompanyId = Number(user?.company_id);
+  const [companies, setCompanies] = useState<Array<{ id: number; name: string }>>([]);
+  const [selectedCompanyId, setSelectedCompanyId] = useState<number>();
+  const [companyLoadFailed, setCompanyLoadFailed] = useState(false);
+  const [companyRetry, setCompanyRetry] = useState(0);
+  const companyId = isRoot ? selectedCompanyId : undefined;
+  const reportRequest = useRef(0);
+  const txRequest = useRef(0);
+
+  useEffect(() => {
+    if (!isRoot || menuFlags.menusLoading || !menuFlags.canRead) return;
+    let cancelled = false;
+    setCompanyLoadFailed(false);
+    void useReferenceDataStore.getState().fetchCompanies(companyRetry > 0, { view: 'options' }).then(rows => {
+      if (cancelled) return;
+      const options = rows.map(row => ({
+        id: Number(row.id),
+        name: String(row.name || row.company_name || '').trim(),
+      })).filter(row => Number.isSafeInteger(row.id) && row.id > 0 && row.name);
+      setCompanies(options);
+      setSelectedCompanyId(options.find(row => row.id === loginCompanyId)?.id ?? options[0]?.id);
+      setCompanyLoadFailed(options.length === 0);
+    }).catch(() => {
+      if (!cancelled) setCompanyLoadFailed(true);
+    });
+    return () => { cancelled = true; };
+  }, [isRoot, loginCompanyId, menuFlags.menusLoading, menuFlags.canRead, companyRetry]);
 
   const getStatusInfo = useCallback(
     (product: ProductReport) => {
@@ -245,13 +280,7 @@ const InventoryReport: React.FC = () => {
     [t]
   );
 
-  const [stats, setStats] = useState<InventoryStats>({
-    totalProducts: 0,
-    totalValue: 0,
-    lowStockItems: 0,
-    outOfStockItems: 0,
-    averageTurnover: 0
-  });
+  const [stats, setStats] = useState<InventoryStats>(emptyStats);
   const [products, setProducts] = useState<ProductReport[]>([]);
   const [categoryDistribution, setCategoryDistribution] = useState<any[]>([]);
   const [monthlyData, setMonthlyData] = useState<any[]>([]);
@@ -272,13 +301,20 @@ const InventoryReport: React.FC = () => {
   const [txTotal, setTxTotal] = useState(0);
 
   const loadReportData = useCallback(async () => {
+    if (isRoot && !companyId) return;
+    const request = ++reportRequest.current;
     setLoading(true);
     setLoadError('');
     try {
-      const [reportRes, productsRes] = await Promise.all([
-        inventoryService.getInventoryReport().catch(() => ({ success: false as const })),
-        inventoryService.getProducts({ page: 1, limit: 2000, search: '', category: '' })
-      ]);
+      const reportRes = await inventoryService.getInventoryReport(companyId, 'products').catch(() => null);
+      if (request !== reportRequest.current) return;
+      // 배포 전 버전의 서버 또는 보고서 집계 실패 시에도 제품 목록은 표시한다.
+      const productsRes = reportRes?.success && Array.isArray(reportRes.data?.products)
+        ? { success: true, data: reportRes.data.products }
+        : await inventoryService.getProducts({
+            page: 1, limit: 2000, search: '', category: '', ...(companyId ? { company_id: companyId } : {}),
+          });
+      if (request !== reportRequest.current) return;
 
       let reportOk = false;
       if (reportRes && 'success' in reportRes && reportRes.success && reportRes.data) {
@@ -336,16 +372,18 @@ const InventoryReport: React.FC = () => {
         setLoadError(t('inventoryReport.errors.productsLoadFailed'));
       }
     } catch {
+      if (request !== reportRequest.current) return;
       setLoadError(t('inventoryReport.errors.dataLoadError'));
       setProducts([]);
     } finally {
-      setLoading(false);
+      if (request === reportRequest.current) setLoading(false);
     }
-  }, [t]);
+  }, [t, isRoot, companyId]);
 
   useEffect(() => {
     if (menuFlags.menusLoading || !menuFlags.canRead) return;
     void loadReportData();
+    return () => { reportRequest.current++; };
   }, [loadReportData, menuFlags.menusLoading, menuFlags.canRead]);
 
   const categoryOptions = useMemo(() => {
@@ -390,6 +428,7 @@ const InventoryReport: React.FC = () => {
 
   const openTxDialog = useCallback(async (row: ProductReport) => {
     if (!menuFlags.canRead) return;
+    const request = ++txRequest.current;
     setSelectedProduct(row);
     setTxDialogOpen(true);
     setTxRows([]);
@@ -400,8 +439,10 @@ const InventoryReport: React.FC = () => {
       const res = await inventoryService.getInventoryTransactions({
         product_id: row.id,
         page: 1,
-        limit: 1000
+        limit: 1000,
+        ...(companyId ? { company_id: companyId } : {}),
       });
+      if (request !== txRequest.current) return;
       if (res?.success && Array.isArray(res.data)) {
         setTxRows(res.data as TxRow[]);
         setTxTotal(Number((res as { pagination?: { total?: number } }).pagination?.total ?? res.data.length));
@@ -409,18 +450,35 @@ const InventoryReport: React.FC = () => {
         setTxError(t('inventoryStatus.errors.txLoadFailed'));
       }
     } catch {
-      setTxError(t('inventoryStatus.errors.txLoadError'));
+      if (request === txRequest.current) setTxError(t('inventoryStatus.errors.txLoadError'));
     } finally {
-      setTxLoading(false);
+      if (request === txRequest.current) setTxLoading(false);
     }
-  }, [t, menuFlags.canRead]);
+  }, [t, menuFlags.canRead, companyId]);
 
   const closeTxDialog = useCallback(() => {
+    txRequest.current++;
     setTxDialogOpen(false);
     setSelectedProduct(null);
     setTxRows([]);
     setTxError('');
   }, []);
+
+  const changeCompany = (id: number) => {
+    if (id === companyId) return;
+    reportRequest.current++;
+    closeTxDialog();
+    setSelectedCompanyId(id);
+    setSelectedCategory('');
+    setSearchTerm('');
+    setProducts([]);
+    setStats(emptyStats);
+    setCategoryDistribution([]);
+    setMonthlyData([]);
+    setLowStockProducts([]);
+    setLoadError('');
+    setLoading(true);
+  };
 
   const formatCurrency = (amount: number) => UTILS.formatCurrency(amount);
 
@@ -511,9 +569,9 @@ const InventoryReport: React.FC = () => {
         description={t('inventoryReport.pageSubtitle')}
       />
 
-      {loadError ? (
+      {loadError || companyLoadFailed ? (
         <Alert severity="warning" sx={{ mb: 2 }}>
-          {loadError}
+          {companyLoadFailed ? t('inventoryReport.companyLoadFailed') : loadError}
         </Alert>
       ) : null}
 
@@ -528,6 +586,23 @@ const InventoryReport: React.FC = () => {
         <Box sx={mvsBodyFilterWrapSx}>
           <Stack direction="row" spacing={2} alignItems="flex-end" justifyContent="space-between" flexWrap="wrap" useFlexGap>
             <Stack direction="row" spacing={2} flexWrap="wrap" useFlexGap alignItems="flex-end">
+              {isRoot && menuFlags.canRead && (
+                <TextField
+                  size="small"
+                  select
+                  label={t('inventoryManagement.company')}
+                  {...FILTER_OUTLINED}
+                  value={companyId ?? ''}
+                  onChange={event => changeCompany(Number(event.target.value))}
+                  disabled={!companies.length}
+                  sx={reportFilterFieldSx}
+                >
+                  <MenuItem value="" disabled>{t('inventoryReport.selectCompany')}</MenuItem>
+                  {companies.map(company => (
+                    <MenuItem key={company.id} value={company.id}>{company.name}</MenuItem>
+                  ))}
+                </TextField>
+              )}
               <TextField
                 size="small"
                 select
@@ -569,8 +644,8 @@ const InventoryReport: React.FC = () => {
               <Button
                 variant="outlined"
                 startIcon={<RefreshIcon fontSize="small" />}
-                onClick={loadReportData}
-                disabled={loading || menuFlags.menusLoading || !menuFlags.canRead}
+                onClick={() => companyLoadFailed ? setCompanyRetry(attempt => attempt + 1) : void loadReportData()}
+                disabled={loading || menuFlags.menusLoading || !menuFlags.canRead || (isRoot && !companyId && !companyLoadFailed)}
                 sx={mvsBodyOutlinedBtnSx}
               >
                 {t('inventoryReport.refresh')}

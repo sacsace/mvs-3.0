@@ -175,7 +175,7 @@ const InventoryStatus: React.FC = () => {
     try {
       const [productsRes, reportRes] = await Promise.all([
         inventoryService.getProducts({ page: 1, limit: 2000, search: '', category: '' }),
-        inventoryService.getInventoryReport()
+        inventoryService.getInventoryReport(undefined, 'summary')
       ]);
 
       if (!productsRes?.success || !Array.isArray(productsRes.data)) {

@@ -9,6 +9,7 @@ import {
   CardContent,
   Chip,
   CircularProgress,
+  LinearProgress,
   Dialog,
   DialogActions,
   DialogContent,
@@ -90,12 +91,13 @@ import { getUploadUrl } from '../../utils/uploadUrl';
 import { useConfirmDialog } from '../../hooks/useConfirmDialog';
 import ConfirmDialog from '../../components/Common/ConfirmDialog';
 import { usePhotoPreviewOptional } from '../../components/Common/PhotoPreviewProvider';
-import RichTextEditor from '../../components/RichTextEditor/RichTextEditor';
 import WorkRecurringBoardPage from './WorkRecurringBoardPage';
 import { alpha, useTheme } from '@mui/material/styles';
 import { useTranslation } from 'react-i18next';
 import MvsPageHeader from '../../components/Common/MvsPageHeader';
 import { mvsOutlinedLabelProps, mvsPageContentMaxWidth } from '../../theme/mvsLayout';
+
+const RichTextEditor = React.lazy(() => import('../../components/RichTextEditor/RichTextEditor'));
 
 const CARD_DETAIL_OUTLINED = mvsOutlinedLabelProps;
 
@@ -113,6 +115,8 @@ type BoardCard = {
   id: number;
   title: string;
   description?: string;
+  descriptionPlain?: string;
+  detail_deferred?: boolean;
   color?: string | null;
   reference_user_ids?: number[];
   due_date?: string | null;
@@ -426,10 +430,11 @@ const getPlainTextFromHtml = (html?: string): string => {
       .trim();
   }
 
-  const root = document.createElement('div');
-  root.innerHTML = normalizedHtml;
-  root.querySelectorAll('style, script, img').forEach((node) => node.remove());
-  return (root.textContent || '')
+  // template 내부의 이미지는 미리보기용 텍스트를 읽을 때 내려받지 않는다.
+  const template = document.createElement('template');
+  template.innerHTML = normalizedHtml;
+  template.content.querySelectorAll('style, script, img').forEach((node) => node.remove());
+  return (template.content.textContent || '')
     .replace(/src\s*=\s*["'][^"']*["']/gi, ' ')
     .replace(/data:image\/[a-zA-Z0-9.+-]+;base64,[A-Za-z0-9+/=]+/g, ' ')
     .replace(/\s+/g, ' ')
@@ -758,7 +763,7 @@ const normalizeBoardData = (payload: any) => {
         cards: Array.isArray(list.cards)
           ? list.cards.map((card: any) => ({
               ...card,
-              description: normalizeRichTextHtml(card?.description)
+              descriptionPlain: getPlainTextFromHtml(card?.description)
             }))
           : []
       }))
@@ -1155,8 +1160,7 @@ const DraggableCard = memo(function DraggableCard({
     pointerEvents: isDragging ? 'none' : undefined,
   };
 
-  const descPlain =
-    card.description && !isRichTextEmpty(card.description) ? getPlainTextFromHtml(card.description) : '';
+  const descPlain = card.descriptionPlain || '';
 
   const cardAccent = isHexColor(card.color) ? String(card.color) : null;
   const cardBg =
@@ -1746,6 +1750,9 @@ export default function WorkBoardDetailPage() {
 
   const [board, setBoard] = useState<any>(null);
   const [loading, setLoading] = useState(true);
+  const [openingCard, setOpeningCard] = useState(false);
+  const openingCardRequest = useRef(0);
+  const boardRequest = useRef(0);
   const [activeCard, setActiveCard] = useState<BoardCard | null>(null);
   const [activeList, setActiveList] = useState<BoardList | null>(null);
 
@@ -1826,19 +1833,20 @@ export default function WorkBoardDetailPage() {
 
   const loadBoard = useCallback(async (options?: { silent?: boolean }) => {
     if (!boardId || Number.isNaN(boardId)) return;
-    const silent = options?.silent === true;
-    if (!silent) setLoading(true);
+    const request = ++boardRequest.current;
+    if (!options?.silent) setLoading(true);
     try {
-      const res = await workBoardService.getBoard(boardId, { light: true });
+      const res = await workBoardService.getBoard(boardId, { light: true, view: 'summary' });
+      if (request !== boardRequest.current) return;
       if (res.success) {
         setBoard(normalizeBoardData(res.data));
       } else {
         showErrorPopup(res.message || '불러올 수 없습니다.', '작업 보드');
       }
     } catch (e: any) {
-      showErrorPopup(e, '작업 보드');
+      if (request === boardRequest.current) showErrorPopup(e, '작업 보드');
     } finally {
-      if (!silent) setLoading(false);
+      if (request === boardRequest.current) setLoading(false);
     }
   }, [boardId]);
 
@@ -1892,7 +1900,12 @@ export default function WorkBoardDetailPage() {
   );
 
   useEffect(() => {
-    loadBoard();
+    setOpeningCard(false);
+    void loadBoard();
+    return () => {
+      boardRequest.current++;
+      openingCardRequest.current++;
+    };
   }, [loadBoard]);
 
   const loadUsers = useCallback(async () => {
@@ -2466,48 +2479,68 @@ export default function WorkBoardDetailPage() {
   );
 
   const openCardDetail = useCallback(
-    (card: BoardCard, listTitle: string, listId: number) => {
-    const blockCommentsUntilDetailSave =
-      lastQuickCreatedCardIdRef.current != null &&
-      Number(card.id) === Number(lastQuickCreatedCardIdRef.current);
+    async (card: BoardCard, listTitle: string, listId: number) => {
+      const request = ++openingCardRequest.current;
+      deepLinkCardHandledRef.current = Number(card.id);
+      setOpeningCard(Boolean(card.detail_deferred));
+      let content = card;
+      if (card.detail_deferred) {
+        // 원본을 받기 전에는 미리보기 본문을 편집·저장할 수 없도록 한다.
+        try {
+          const res = await workBoardService.getCardContent(boardId, card.id);
+          if (request !== openingCardRequest.current) return;
+          if (!res.success || Number(res.data?.id) !== Number(card.id)) {
+            showErrorPopup(res.message || '카드를 불러올 수 없습니다.', '카드 세부사항');
+            return;
+          }
+          content = res.data;
+        } catch (error: any) {
+          if (request === openingCardRequest.current) showErrorPopup(error, '카드 세부사항');
+          return;
+        } finally {
+          if (request === openingCardRequest.current) setOpeningCard(false);
+        }
+      }
+      const blockCommentsUntilDetailSave =
+        lastQuickCreatedCardIdRef.current != null &&
+        Number(card.id) === Number(lastQuickCreatedCardIdRef.current);
       cardCommentPostedRef.current = false;
       commentSyncGenRef.current += 1;
-      deepLinkCardHandledRef.current = Number(card.id);
-    setCardDetail({
-      cardId: card.id,
-      blockCommentsUntilDetailSave,
-      title: card.title || '',
-      description: normalizeRichTextHtml(card.description),
-      dueDate: formatDueDate(card.due_date),
-      color: card.color || '',
+      setCardDetail({
+        cardId: card.id,
+        blockCommentsUntilDetailSave,
+        title: card.title || '',
+        description: normalizeRichTextHtml(content.description),
+        dueDate: formatDueDate(card.due_date),
+        color: card.color || '',
         assigneeUserId:
           card.assignee?.id != null
             ? Number(card.assignee.id)
             : card.assignee_user_id != null
               ? Number(card.assignee_user_id)
               : null,
-      referenceUserIds: Array.isArray(card.reference_user_ids)
-        ? card.reference_user_ids.map((id) => Number(id)).filter((id) => Number.isInteger(id) && id > 0)
-        : [],
+        referenceUserIds: Array.isArray(card.reference_user_ids)
+          ? card.reference_user_ids.map((id) => Number(id)).filter((id) => Number.isInteger(id) && id > 0)
+          : [],
         createdBy: card.created_by != null ? Number(card.created_by) : null,
         createdAt: resolveBoardCardCreatedAt(card),
         boardId,
         originalBoardId: boardId,
-      listId,
-      originalListId: listId,
+        listId,
+        originalListId: listId,
         listTitle,
-        attachments: normalizeBoardCardAttachments(card.attachments),
-    });
+        attachments: normalizeBoardCardAttachments(content.attachments),
+      });
       setCardMoveLists([]);
-    setCardComments(sortBoardCardCommentsThreaded(card.comments || []));
+      setCardComments(sortBoardCardCommentsThreaded(card.comments || []));
       setAttachmentStatusMessage(null);
       setUploadingAttachmentNames([]);
-    setNewComment('');
-    setReplyParentId(null);
-    setMentionedUserIds([]);
-    setMentionOpen(false);
-    setMentionQuery('');
-    setMentionHighlightIndex(0);
+      setNewComment('');
+      setReplyParentId(null);
+      setMentionedUserIds([]);
+      setMentionOpen(false);
+      setMentionQuery('');
+      setMentionHighlightIndex(0);
       syncCardQueryParam(Number(card.id));
     },
     [boardId, syncCardQueryParam]
@@ -2558,10 +2591,9 @@ export default function WorkBoardDetailPage() {
       }
       setCardMoveListsLoading(true);
       try {
-        const res = await workBoardService.getBoard(targetBoardId, { light: true });
+        const res = await workBoardService.getBoard(targetBoardId, { light: true, view: 'move' });
         if (res.success && res.data) {
-          const normalized = normalizeBoardData(res.data);
-          const nextLists = [...(normalized.lists || [])].sort(
+          const nextLists = [...(res.data.lists || [])].sort(
             (a: BoardList, b: BoardList) => a.position - b.position
           );
           setCardMoveLists(nextLists);
@@ -3567,7 +3599,7 @@ export default function WorkBoardDetailPage() {
           });
           const searchable = [
             card.title,
-            getPlainTextFromHtml(card.description),
+            card.descriptionPlain || '',
             card.assignee?.username,
             creator?.user?.username,
             list.title,
@@ -3610,7 +3642,7 @@ export default function WorkBoardDetailPage() {
     );
     const searchable = [
       card.title,
-      getPlainTextFromHtml(card.description),
+      card.descriptionPlain || '',
       card.assignee?.username,
       creator?.user?.username,
     ]
@@ -3899,6 +3931,7 @@ export default function WorkBoardDetailPage() {
         }
       }}
     >
+      {openingCard && <LinearProgress aria-label={txt('카드 불러오는 중', 'Loading card')} />}
       <MvsPageHeader
         backTo={cardDetail ? undefined : '/work/projects'}
         title={board.name}
@@ -4507,11 +4540,7 @@ export default function WorkBoardDetailPage() {
                 >
                   <KanbanInlineTitle
                     title={activeCard.title || ''}
-                    descriptionPlain={
-                      activeCard.description && !isRichTextEmpty(activeCard.description)
-                        ? getPlainTextFromHtml(activeCard.description)
-                        : ''
-                    }
+                    descriptionPlain={activeCard.descriptionPlain || ''}
                     compact
                   />
                 </CardContent>
@@ -5056,19 +5085,21 @@ export default function WorkBoardDetailPage() {
             >
             {txt('설명', 'Description')}
           </Typography>
-            <RichTextEditor
-              readOnly={!menuCanEdit}
-              value={cardDetail?.description || ''}
-              onChange={(value) =>
-                setCardDetail((prev) => (prev ? { ...prev, description: value } : prev))
-              }
-              minHeight={160}
-              placeholder={txt(
-                '설명을 입력하세요. 이미지 업로드, 글자 크기/색상 변경이 가능합니다.',
-                'Enter description. Image upload and text size/color changes are available.'
-              )}
-              sx={{ borderRadius: KANBAN_CONTROL_RADIUS, width: '100%' }}
-            />
+            <React.Suspense fallback={<Box sx={{ minHeight: 160 }}><LinearProgress /></Box>}>
+              <RichTextEditor
+                readOnly={!menuCanEdit}
+                value={cardDetail?.description || ''}
+                onChange={(value) =>
+                  setCardDetail((prev) => (prev ? { ...prev, description: value } : prev))
+                }
+                minHeight={160}
+                placeholder={txt(
+                  '설명을 입력하세요. 이미지 업로드, 글자 크기/색상 변경이 가능합니다.',
+                  'Enter description. Image upload and text size/color changes are available.'
+                )}
+                sx={{ borderRadius: KANBAN_CONTROL_RADIUS, width: '100%' }}
+              />
+            </React.Suspense>
           </Box>
 
           <Box

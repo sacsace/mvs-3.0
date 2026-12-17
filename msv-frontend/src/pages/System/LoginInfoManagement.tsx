@@ -183,7 +183,7 @@ const LoginInfoManagement: React.FC = () => {
 
   const loadCompanies = useCallback(async () => {
     try {
-      const companyList = await useReferenceDataStore.getState().fetchCompanies();
+      const companyList = await useReferenceDataStore.getState().fetchCompanies(false, { view: 'options' });
       // root만 전체 회사 선택 가능, 그 외는 로그인 회사만
       const isRoot = user?.role === 'root';
       const scopedList =

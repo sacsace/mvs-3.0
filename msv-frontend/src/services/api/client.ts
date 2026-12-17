@@ -502,8 +502,12 @@ const checkSessionTimeout = () => {
   }
 };
 
+let sessionPollInFlight = false;
+
 /** 서버에 현재 세션이 유효한지 확인 + 다른 기기 로그인 안내 */
 const pollSessionValidity = async () => {
+  if (sessionPollInFlight || (typeof document !== 'undefined' && document.hidden)) return;
+  sessionPollInFlight = true;
   try {
     const storedAuth = readStoredAuthToken();
     if (!storedAuth?.token) return;
@@ -524,8 +528,16 @@ const pollSessionValidity = async () => {
     if (isSessionSupersededError(error)) {
       handleSessionSuperseded();
     }
+  } finally {
+    sessionPollInFlight = false;
   }
 };
+
+if (typeof document !== 'undefined') {
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) void pollSessionValidity();
+  });
+}
 
 // 주기적으로 세션 타임아웃 체크 (5초마다)
 setInterval(checkSessionTimeout, SESSION_CHECK_INTERVAL_MS);

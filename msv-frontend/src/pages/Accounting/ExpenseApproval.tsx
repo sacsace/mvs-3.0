@@ -2674,6 +2674,7 @@ const ExpenseApproval: React.FC = () => {
   );
   const [expenses, setExpenses] = useState<ExpenseApprovalItem[]>([]);
   const expenseListRequestRef = useRef(0);
+  const expenseListFetchedAtRef = useRef(0);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
@@ -3186,6 +3187,7 @@ const ExpenseApproval: React.FC = () => {
       if (requestId !== expenseListRequestRef.current) return;
       if (response.success) {
         const list = Array.isArray(response.data) ? response.data : [];
+        expenseListFetchedAtRef.current = Date.now();
         setExpenses(list.map((row: any) => mapExpense(row)));
       } else {
         setExpenses([]);
@@ -3216,6 +3218,7 @@ const ExpenseApproval: React.FC = () => {
       const response = await accountingService.getExpenseReports(params, { signal, skipErrorPopup: true });
       if (response.success && !signal?.aborted && requestId === expenseListRequestRef.current) {
         const list = Array.isArray(response.data) ? response.data : [];
+        expenseListFetchedAtRef.current = Date.now();
         setExpenses(list.map((row: any) => mapExpense(row)));
       }
     } catch {
@@ -3834,7 +3837,7 @@ const ExpenseApproval: React.FC = () => {
       }
     };
 
-    void refresh();
+    if (Date.now() - expenseListFetchedAtRef.current >= 5000) void refresh();
     const timer = window.setInterval(refresh, 5000);
     window.addEventListener('focus', refresh);
     document.addEventListener('visibilitychange', refresh);
@@ -3856,8 +3859,7 @@ const ExpenseApproval: React.FC = () => {
     const tenantId = Number(user?.tenant_id);
     (async () => {
       try {
-        const res = await companyService.getCompanies();
-        const rows = Array.isArray(res?.data) ? res.data : Array.isArray(res) ? res : [];
+        const rows = await useReferenceDataStore.getState().fetchCompanies(false, { view: 'options' });
         if (cancelled) return;
         const options = rows
             .map((c: any) => ({

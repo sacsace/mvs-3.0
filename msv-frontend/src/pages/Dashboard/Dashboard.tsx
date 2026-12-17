@@ -68,7 +68,6 @@ import {
   ReceiptLong as ReceiptLongIcon,
   AccountBalanceWallet as AccountBalanceWalletIcon,
 } from '@mui/icons-material';
-import { Tooltip as RechartsTooltip, ResponsiveContainer, PieChart, Pie, Cell } from 'recharts';
 import { useNavigate } from 'react-router-dom';
 import { LOGIN_NOTICE_PROMPT_KEY, useStore, useMenuStore } from '../../store';
 import ConfirmDialog from '../../components/Common/ConfirmDialog';
@@ -124,14 +123,7 @@ function TabPanel(props: TabPanelProps) {
   );
 }
 
-const defaultSalesData = [
-  { name: '1월', sales: 0, profit: 0 },
-  { name: '2월', sales: 0, profit: 0 },
-  { name: '3월', sales: 0, profit: 0 },
-  { name: '4월', sales: 0, profit: 0 },
-  { name: '5월', sales: 0, profit: 0 },
-  { name: '6월', sales: 0, profit: 0 },
-];
+const DashboardInventoryChart = React.lazy(() => import('./DashboardInventoryChart'));
 
 type QuickActionColor = 'primary' | 'success' | 'warning' | 'info' | 'error' | 'secondary';
 type QuickActionRequiredAction = 'view' | 'create' | 'edit' | 'delete';
@@ -411,16 +403,15 @@ const Dashboard: React.FC = () => {
     { name: t('dashboard.inventoryHigh'), value: 0, color: '#ffe66d' },
   ];
 
-  const [, setSalesData] = useState(defaultSalesData);
   const [inventoryData, setInventoryData] = useState(getDefaultInventoryData());
   const [notices, setNotices] = useState<any[]>([]);
   const [loading, setLoading] = useState(false);
-  const [, setError] = useState<string | null>(null);
+  const [refreshVersion, setRefreshVersion] = useState(0);
+  const [adminLoading, setAdminLoading] = useState(false);
   const [currentWeekStart, setCurrentWeekStart] = useState(() => {
     const today = new Date();
     return new Date(today.getFullYear(), today.getMonth(), today.getDate() - today.getDay());
   });
-  const [, setPendingVacations] = useState<any[]>([]);
   const [lowStockItems, setLowStockItems] = useState<any[]>([]);
   const [recentInvoices, setRecentInvoices] = useState<any[]>([]);
   
@@ -1457,157 +1448,72 @@ const Dashboard: React.FC = () => {
     }
   };
 
-  // 실제 데이터 로드 함수
-  const loadDashboardData = useCallback(async () => {
-    try {
-      setLoading(true);
-      setError(null);
-
-      const uid = user?.id ? Number(user.id) : null;
-      const isAdminLeave = user?.role === 'admin' || user?.role === 'root';
-      const canLoadAdminDashboard = user?.role === 'admin' || user?.role === 'root';
-
-      const canLoadTransferExpenses = hasExpenseTransferCardAccess(user?.role, {
-        isPaymentOfficer: Boolean(user?.is_payment_officer),
-      });
-
-      const [
-        statsResponse,
-        revenueResponse,
-        inventoryResponse,
-        noticesResult,
-        vacationsResult,
-        leaveCalResult,
-        projectsResult,
-        lowStockResult,
-        invoicesResult,
-        myTasksResult,
-        receivedRes,
-        myApprovals,
-        expensesResult,
-      ] = await Promise.all([
-        // KPI 통계: 서버에서 소속 회사로 스코프 (admin은 자사만, root는 전체/선택)
-        canLoadAdminDashboard ? api.get('/dashboard/stats').catch(() => null) : Promise.resolve(null),
-        canLoadAdminDashboard ? api.get('/dashboard/revenue-trend').catch(() => null) : Promise.resolve(null),
-        canLoadAdminDashboard ? api.get('/dashboard/inventory-status').catch(() => null) : Promise.resolve(null),
-        noticeService.getNotices({ status: 'published', limit: 5, page: 1 }).catch(() => null),
-        canLoadAdminDashboard
-          ? vacationService.getVacations({ status: 'pending' }).catch(() => null)
-          : Promise.resolve(null),
-        (isAdminLeave
-          ? vacationService.getVacations()
-          : vacationService.getVacations({ same_department: true })
-        ).catch(() => null),
-        canLoadAdminDashboard ? projectService.getProjects({}).catch(() => null) : Promise.resolve(null),
-        canLoadAdminDashboard
-          ? api.get('/inventory/products', { params: { lowStock: true, limit: 5 } }).catch(() => null)
-          : Promise.resolve(null),
-        canLoadAdminDashboard
-          ? api
-              .get('/accounting/invoices', { params: { limit: 5, orderBy: 'created_at', order: 'DESC' } })
-              .catch(() => null)
-          : Promise.resolve(null),
-        uid ? api.get('/dashboard/my-tasks').catch(() => null) : Promise.resolve(null),
-        uid
-          ? approvalService.getApprovals({ current_approver_id: uid, status: 'submitted,in_review' }).catch(() => null)
-          : Promise.resolve(null),
-        uid
-          ? approvalService.getApprovals({ requester_id: uid }).catch(() => null)
-          : Promise.resolve(null),
-        uid
-          ? accountingService
-              .getExpenseReports(
-                user?.company_id
-                  ? { company_id: Number(user.company_id) }
-                  : undefined
-              )
-              .catch(() => null)
-          : Promise.resolve(null),
+  // 관리자 탭의 통계와 차트는 탭을 열었을 때만 조회한다.
+  useEffect(() => {
+    if (!canViewAdminDashboard || activeTab !== 2) {
+      setAdminLoading(false);
+      return;
+    }
+    let current = true;
+    setAdminLoading(true);
+    const totals = api.get('/dashboard/stats').then(({ data }) => {
+      if (!current || !data?.success) return;
+      setStats((prev) => ({
+        ...prev,
+        totalSales: data.data.totalRevenue || 0,
+        totalCustomers: data.data.customerCount || 0,
+        totalInvoices: data.data.invoiceCount || 0,
+        totalInventory: data.data.inventoryCount || 0,
+        totalEmployees: data.data.employeeCount || 0,
+      }));
+    });
+    const inventory = api.get('/dashboard/inventory-status').then(({ data }) => {
+      if (!current || !data?.success) return;
+      setInventoryData([
+        { name: t('dashboard.inventoryLow'), value: data.data.lowStock || 0, color: '#ff6b6b' },
+        { name: t('dashboard.inventoryNormal'), value: data.data.normalStock || 0, color: '#4ecdc4' },
+        { name: t('dashboard.inventoryHigh'), value: data.data.overStock || 0, color: '#ffe66d' },
       ]);
+    });
+    const projects = projectService.getProjects({ limit: 1 }).then((result) => {
+      if (!current || !result?.success) return;
+      const totalProjects = Number(result.pagination?.total ?? result.data?.length ?? 0);
+      setStats((prev) => ({ ...prev, totalProjects }));
+    });
+    void Promise.allSettled([totals, inventory, projects]).then(() => {
+      if (current) setAdminLoading(false);
+    });
+    return () => { current = false; };
+  }, [activeTab, canViewAdminDashboard, refreshVersion, t, user?.id, user?.company_id]);
 
-      if (canLoadAdminDashboard && statsResponse?.data?.success) {
-        setStats((prev) => ({
-          ...prev,
-          totalSales: statsResponse.data.data.totalRevenue || 0,
-          totalCustomers: statsResponse.data.data.customerCount || 0,
-          totalInvoices: statsResponse.data.data.invoiceCount || 0,
-          totalInventory: statsResponse.data.data.inventoryCount || 0,
-          totalEmployees: statsResponse.data.data.employeeCount || 0 }));
-      } else if (!canLoadAdminDashboard) {
-        setStats((prev) => ({
-          ...prev,
-          totalSales: 0,
-          totalCustomers: 0,
-          totalInvoices: 0,
-          totalInventory: 0,
-          totalEmployees: 0,
-          totalProjects: 0,
-          pendingVacations: 0,
-        }));
-        setInventoryData([
-          { name: t('dashboard.inventoryLow'), value: 0, color: '#ff6b6b' },
-          { name: t('dashboard.inventoryNormal'), value: 0, color: '#4ecdc4' },
-          { name: t('dashboard.inventoryHigh'), value: 0, color: '#ffe66d' },
-        ]);
-        setLowStockItems([]);
-        setRecentInvoices([]);
-        setPendingVacations([]);
-      }
-
-      if (revenueResponse?.data?.success) {
-        const revenueData = revenueResponse.data.data.map((item: any) => ({
-          name: new Date(item.month).toLocaleDateString('ko-KR', { month: 'short' }),
-          sales: parseFloat(item.revenue) || 0,
-          profit: parseFloat(item.revenue) * 0.3 || 0 }));
-        setSalesData(revenueData);
-      }
-
-      if (inventoryResponse?.data?.success) {
-        const inventoryStatus = inventoryResponse.data.data;
-        setInventoryData([
-          { name: t('dashboard.inventoryLow'), value: inventoryStatus.lowStock || 0, color: '#ff6b6b' },
-          { name: t('dashboard.inventoryNormal'), value: inventoryStatus.normalStock || 0, color: '#4ecdc4' },
-          { name: t('dashboard.inventoryHigh'), value: inventoryStatus.overStock || 0, color: '#ffe66d' },
-        ]);
-      }
-
-      if (noticesResult?.success) {
-        setNotices(noticesResult.data || []);
-      }
-
-      if (vacationsResult?.success) {
-        const vacations = Array.isArray(vacationsResult.data) ? vacationsResult.data : [];
-        setPendingVacations(vacations.slice(0, 5));
-        setStats((prev) => ({ ...prev, pendingVacations: vacations.length }));
-      }
-
-      if (leaveCalResult?.success) {
-        setDashboardLeaveRaw(Array.isArray(leaveCalResult.data) ? leaveCalResult.data : []);
-      } else {
-        setDashboardLeaveRaw([]);
-      }
-
-      if (projectsResult?.success) {
-        const allProjects = Array.isArray(projectsResult.data) ? projectsResult.data : [];
-        setStats((prev) => ({ ...prev, totalProjects: allProjects.length }));
-      }
-
-      if (lowStockResult?.data?.success) {
-        setLowStockItems(lowStockResult.data.data || []);
-      }
-
-      if (invoicesResult?.data?.success) {
-        setRecentInvoices(invoicesResult.data.data || []);
-      }
-
-      if (myTasksResult?.data?.success) {
-        setMyTasks(Array.isArray(myTasksResult.data.data) ? myTasksResult.data.data : []);
-      } else {
-        setMyTasks([]);
-      }
-
-      if (uid && receivedRes?.success) {
-        const list = Array.isArray(receivedRes.data) ? receivedRes.data : [];
+  // 응답이 도착한 카드부터 표시하고 이전 계정·새로고침 요청의 응답은 무시한다.
+  useEffect(() => {
+    const uid = Number(user?.id);
+    if (!uid) return;
+    let current = true;
+    setLoading(true);
+    const canLoadTransferExpenses = hasExpenseTransferCardAccess(user?.role, {
+      isPaymentOfficer: Boolean(user?.is_payment_officer),
+    });
+    const requests = [
+      noticeService.getNotices({ status: 'published', limit: 5, page: 1 }).then((result) => {
+        if (current && result?.success) setNotices(result.data || []);
+      }),
+      vacationService.getVacations(canViewAdminDashboard ? undefined : { same_department: true }).then((result) => {
+        if (!current) return;
+        const vacations = result?.success && Array.isArray(result.data) ? result.data : [];
+        setDashboardLeaveRaw(vacations);
+        if (canViewAdminDashboard) {
+          const pendingVacations = vacations.filter((row: any) => row.status === 'pending').length;
+          setStats((prev) => ({ ...prev, pendingVacations }));
+        }
+      }),
+      api.get('/dashboard/my-tasks').then(({ data }) => {
+        if (current) setMyTasks(data?.success && Array.isArray(data.data) ? data.data : []);
+      }),
+      approvalService.getApprovals({ current_approver_id: uid, status: 'submitted,in_review' }).then((result) => {
+        if (!current || !result?.success) return;
+        const list = Array.isArray(result.data) ? result.data : [];
         const received = list.filter((approval: any) => {
           const approverId = Number(approval.current_approver_id ?? approval.currentApproverId);
           const st = approval.status;
@@ -1615,59 +1521,70 @@ const Dashboard: React.FC = () => {
         });
         setMyReceivedApprovals(received.slice(0, 5));
         setStats((prev) => ({ ...prev, pendingApprovals: received.length }));
-      }
-
-      if (uid && myApprovals?.success) {
-        const raw = Array.isArray(myApprovals.data) ? myApprovals.data : [];
+      }),
+      approvalService.getApprovals({ requester_id: uid }).then((result) => {
+        if (!current || !result?.success) return;
+        const raw = Array.isArray(result.data) ? result.data : [];
         const approvals = raw.filter((a: any) => Number(a.requester_id) === uid);
         setMyRequestedApprovals(approvals.slice(0, 5));
-      }
+      }),
+      accountingService.getExpenseReports({
+        view: 'dashboard',
+        ...(user?.company_id ? { company_id: Number(user.company_id) } : {}),
+      }).then((expensesResult) => {
+        if (!current) return;
+        if (expensesResult?.success) {
+          const list = Array.isArray(expensesResult.data) ? expensesResult.data : [];
+          const companyId = user?.company_id != null ? Number(user.company_id) : null;
+          const companyScoped = Number.isFinite(companyId) && (companyId as number) > 0
+            ? list.filter((expense: any) => {
+                const expenseCompanyId = Number(
+                  expense.company_id ?? expense.companyId ?? expense.company?.id ?? 0
+                );
+                return Number.isFinite(expenseCompanyId) && expenseCompanyId === companyId;
+              })
+            : list;
 
-      if (uid && expensesResult?.success) {
-        const list = Array.isArray(expensesResult.data) ? expensesResult.data : [];
-        const companyId = user?.company_id != null ? Number(user.company_id) : null;
-        const companyScoped = Number.isFinite(companyId) && (companyId as number) > 0
-          ? list.filter((expense: any) => {
-              const expenseCompanyId = Number(
-                expense.company_id ?? expense.companyId ?? expense.company?.id ?? 0
-              );
-              return Number.isFinite(expenseCompanyId) && expenseCompanyId === companyId;
-            })
-          : list;
+          const received = companyScoped
+            .filter((expense: any) => isExpenseReceivedForUser(expense, uid))
+            .filter((expense: any) => !isExpensePaidForDashboard(expense));
+          setReceivedExpenses(received.slice(0, 5));
 
-        const received = companyScoped
-          .filter((expense: any) => isExpenseReceivedForUser(expense, uid))
-          .filter((expense: any) => !isExpensePaidForDashboard(expense));
-        setReceivedExpenses(received.slice(0, 5));
-
-        if (canLoadTransferExpenses) {
-          const transfer = companyScoped.filter((expense: any) => {
-            if (expense.status !== 'approved' && expense.status !== 'paid') return false;
-            return getExpenseTransferFilterKey(expense) !== 'transfer_completed';
-          });
-          setTransferExpenses(transfer.slice(0, 5));
+          if (canLoadTransferExpenses) {
+            const transfer = companyScoped.filter((expense: any) => {
+              if (expense.status !== 'approved' && expense.status !== 'paid') return false;
+              return getExpenseTransferFilterKey(expense) !== 'transfer_completed';
+            });
+            setTransferExpenses(transfer.slice(0, 5));
+          } else {
+            setTransferExpenses([]);
+          }
         } else {
+          setReceivedExpenses([]);
           setTransferExpenses([]);
         }
-      } else {
-        setReceivedExpenses([]);
-        setTransferExpenses([]);
-      }
-    } catch {
-      setError(t('errors.serverError'));
-    } finally {
-      setLoading(false);
+      }),
+    ];
+    if (canViewAdminDashboard) {
+      requests.push(
+        api.get('/inventory/products', { params: { lowStock: true, limit: 5 } }).then(({ data }) => {
+          if (current && data?.success) setLowStockItems(data.data || []);
+        }),
+        api.get('/accounting/invoices', { params: { limit: 5, orderBy: 'created_at', order: 'DESC' } }).then(({ data }) => {
+          if (current && data?.success) setRecentInvoices(data.data || []);
+        }),
+      );
+    } else {
+      setLowStockItems([]);
+      setRecentInvoices([]);
     }
-  }, [user, t]);
+    void Promise.allSettled(requests).then(() => {
+      if (current) setLoading(false);
+    });
+    return () => { current = false; };
+  }, [canViewAdminDashboard, refreshVersion, user?.id, user?.company_id, user?.role, user?.is_payment_officer]);
 
-  // 컴포넌트 마운트 시 데이터 로드
-  useEffect(() => {
-    loadDashboardData();
-  }, [loadDashboardData]);
-
-  const handleRefresh = () => {
-    loadDashboardData();
-  };
+  const handleRefresh = () => setRefreshVersion((prev) => prev + 1);
 
   const handleTabChange = (event: React.SyntheticEvent, newValue: number) => {
     const actualIndex = getTabIndex(newValue);
@@ -1957,7 +1874,7 @@ const Dashboard: React.FC = () => {
             <Tooltip title={t('dashboard.refresh')}>
               <IconButton
                 onClick={handleRefresh}
-                disabled={loading}
+                disabled={loading || adminLoading}
                 size="small"
                 sx={{
                   borderRadius: '10px',
@@ -3081,23 +2998,9 @@ const Dashboard: React.FC = () => {
                     <Typography variant="body1">{t('dashboard.noData')}</Typography>
                   </Box>
                 ) : (
-                  <ResponsiveContainer width="100%" height={250}>
-                    <PieChart>
-                      <Pie
-                        data={inventoryData}
-                        cx="50%"
-                        cy="50%"
-                        outerRadius={80}
-                        dataKey="value"
-                        label={({ name, value }: { name: string; value: number }) => `${name}: ${value}`}
-                      >
-                        {inventoryData.map((entry: { name: string; value: number; color: string }, index: number) => (
-                          <Cell key={`cell-${index}`} fill={entry.color} />
-                        ))}
-                      </Pie>
-                      <RechartsTooltip />
-                    </PieChart>
-                  </ResponsiveContainer>
+                  <React.Suspense fallback={<Box sx={{ height: 250 }} />}>
+                    <DashboardInventoryChart inventoryData={inventoryData} />
+                  </React.Suspense>
                 )}
               </CardContent>
             </Card>

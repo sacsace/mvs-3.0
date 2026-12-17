@@ -29,7 +29,7 @@ import {
   Tooltip,
   IconButton,
 } from '@mui/material';
-import ExcelJS from 'exceljs';
+
 import MvsPageHeader from '../../components/Common/MvsPageHeader';
 import {
   mvsPageRootSx,
@@ -439,6 +439,7 @@ const AssetManagement: React.FC = () => {
 
   const downloadSingleSchedule = async (asset: Asset, summaryData?: DepreciationSummary) => {
     const data = summaryData || calculateDepreciation(depreciationInputFromAsset(asset));
+    const { default: ExcelJS } = await import('exceljs');
     const workbook = new ExcelJS.Workbook();
     addSheetFromAoA(workbook, '감가상각표', scheduleSheetRows(asset, data));
     await downloadExcelWorkbook(workbook, `감가상각표_${asset.asset_code || asset.id}.xlsx`);
@@ -451,6 +452,7 @@ const AssetManagement: React.FC = () => {
     }
     setExporting(true);
     try {
+      const { default: ExcelJS } = await import('exceljs');
       const workbook = new ExcelJS.Workbook();
       const indexRows: Array<Array<string | number>> = [
         ['자산코드', '자산명', '분류', '취득일', '취득가', '잔존가치', '내용연수', '상각방법', '상각률(%)', '누적상각', '현재장부가'],

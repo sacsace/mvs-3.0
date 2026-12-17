@@ -3597,6 +3597,8 @@ export default {
       periodQuarter: '분기',
       periodYear: '연간',
       categoryLabel: '카테고리',
+      selectCompany: '회사 선택',
+      companyLoadFailed: '회사 목록을 불러오지 못했습니다. 새로고침을 눌러 다시 시도하세요.',
       allCategories: '전체',
       refresh: '새로고침',
       print: '인쇄',

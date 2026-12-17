@@ -68,7 +68,7 @@ import {
   Close as CloseIcon } from '@mui/icons-material';
 import { useTranslation } from 'react-i18next';
 import { alpha, useTheme } from '@mui/material/styles';
-import { companyService, inventoryService } from '../../services/api';
+import { inventoryService } from '../../services/api';
 import { useReferenceDataStore } from '../../store/referenceDataStore';
 import { resolveMediaUrl } from '../../utils/uploadUrl';
 import { useMenuStore, useStore } from '../../store';
@@ -329,8 +329,7 @@ const InventoryManagement: React.FC = () => {
     let cancelled = false;
     void (async () => {
       try {
-        const res = await companyService.getCompanies();
-        const rows = Array.isArray(res?.data) ? res.data : Array.isArray(res) ? res : [];
+        const rows = await useReferenceDataStore.getState().fetchCompanies(false, { view: 'options' });
         if (cancelled) return;
         const list: Array<{ id: number; name: string }> = rows
           .map((c: any) => ({
@@ -373,7 +372,7 @@ const InventoryManagement: React.FC = () => {
           ...(warehouseFilter.trim() ? { location: warehouseFilter.trim() } : {}),
           ...(effectiveCompanyId ? { company_id: effectiveCompanyId } : {}),
         }),
-        inventoryService.getInventoryReport(effectiveCompanyId)
+        inventoryService.getInventoryReport(effectiveCompanyId, 'summary')
       ]);
       
       if (productsResponse.success && productsResponse.data) {

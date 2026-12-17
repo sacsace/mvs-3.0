@@ -887,7 +887,7 @@ const UserManagement: React.FC = () => {
 
   const fetchCompanies = useCallback(async () => {
     try {
-      const companiesData = await useReferenceDataStore.getState().fetchCompanies();
+      const companiesData = await useReferenceDataStore.getState().fetchCompanies(false, { view: 'options' });
       setCompanies(companiesData.map((c: any) => ({ id: c.id, name: c.name })));
     } catch {
       /* ignore */

@@ -215,6 +215,7 @@ app.use(cors({
     callback(new Error('CORS 정책에 의해 차단되었습니다.'));
   },
   credentials: true,
+  maxAge: 600, // 브라우저의 CORS 사전 요청만 캐시
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
   allowedHeaders: [
     'Content-Type',

@@ -1,3 +1,4 @@
+import { useReferenceDataStore } from '../../store/referenceDataStore';
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import {
   Box,
@@ -425,11 +426,7 @@ const AccountingStatistics: React.FC = () => {
 
   const loadCompanies = async () => {
     try {
-      const { api } = await import('../../services/api');
-      const response = await api.get('/companies');
-      if (response.data.success) {
-        setCompanies(response.data.data || []);
-      }
+      setCompanies(await useReferenceDataStore.getState().fetchCompanies(false, { view: 'options' }));
     } catch {
       /* ignore */
     }

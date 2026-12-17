@@ -74,7 +74,7 @@ import { useTranslation } from 'react-i18next';
 import HsnSacSearchDialog from './HsnSacSearchDialog';
 import { useSearchParams } from 'react-router-dom';
 import { useStore } from '../../store';
-import { api, accountingService, partnerService, companyService } from '../../services/api';
+import { accountingService, partnerService, companyService } from '../../services/api';
 import { useReferenceDataStore } from '../../store/referenceDataStore';
 import {
   companySelectListboxSlotProps,
@@ -258,7 +258,10 @@ const RegularInvoice: React.FC = () => {
   const isEnglish = i18n.language === 'en';
   const allowedGstRates = [0, 2.5, 6, 9, 20];
   const allowedIgstRates = [0, 5, 12, 18, 40];
-  const [allInvoices, setAllInvoices] = useState<Invoice[]>([]);
+  const [pagedInvoices, setPagedInvoices] = useState<Invoice[]>([]);
+  const [listKpiStats, setListKpiStats] = useState({ total: 0, pendingPayment: 0, paid: 0, pendingApproval: 0 });
+  const invoiceListRequest = useRef(0);
+  const [invoiceSearch, setInvoiceSearch] = useState('');
   const [listSubTab, setListSubTab] = useState<'requested' | 'pending'>('requested');
   const [companyUsers, setCompanyUsers] = useState<Array<{ id: number; username: string; email: string }>>([]);
   const approverNameLength = companyUsers.reduce((length, option) => Math.max(length, option.username.length), 0);
@@ -669,36 +672,32 @@ const RegularInvoice: React.FC = () => {
     }
   }, [normalizeGstNumbers]);
 
-  const applyFilters = useCallback((list: Invoice[]) => {
-    let filteredInvoices = list;
-
-    const normalizedPaymentStatus =
-      filters.payment_status && filters.payment_status.toLowerCase() === 'all'
-        ? ''
-        : filters.payment_status;
-
-    if (normalizedPaymentStatus) {
-      filteredInvoices = filteredInvoices.filter(inv => inv.payment_status === normalizedPaymentStatus);
-    }
-
-    if (filters.search) {
-      filteredInvoices = filteredInvoices.filter(inv =>
-        inv.invoice_number.toLowerCase().includes(filters.search.toLowerCase()) ||
-        inv.customer_name.toLowerCase().includes(filters.search.toLowerCase())
-      );
-    }
-
-    return filteredInvoices;
-  }, [filters.payment_status, filters.search]);
+  useEffect(() => {
+    if (filters.search === invoiceSearch) return;
+    const timer = window.setTimeout(() => {
+      setPage(1);
+      setInvoiceSearch(filters.search);
+    }, filters.search ? 250 : 0);
+    return () => window.clearTimeout(timer);
+  }, [filters.search, invoiceSearch]);
 
   const loadInvoices = useCallback(async () => {
+    const request = ++invoiceListRequest.current;
+    const limit = 15;
+    const scope = canSelectCompany && selectedCompanyId !== '' ? { company_id: Number(selectedCompanyId) } : {};
     setLoading(true);
     try {
-      const params: { page: number; limit: number; company_id?: number } = { page: 1, limit: 1000 };
-      if (canSelectCompany && selectedCompanyId !== '') {
-        params.company_id = Number(selectedCompanyId);
+      let response = await accountingService.getInvoices({
+        ...scope,
+        page, limit, view: 'regularList', tab: listSubTab,
+        payment_status: filters.payment_status, search: invoiceSearch,
+      });
+      if (request !== invoiceListRequest.current) return;
+      // 서버가 아직 페이지별 통계를 지원하지 않는 배포 전환 구간은 기존 방식으로 처리한다.
+      if (response?.success && !response.listStats && (page !== 1 || response.pagination?.total > limit)) {
+        response = await accountingService.getInvoices({ ...scope, page: 1, limit: 1000 });
+        if (request !== invoiceListRequest.current) return;
       }
-      const response = await accountingService.getInvoices(params);
       const rawList = response?.success ? (response.data || []) : [];
       const list: Invoice[] = (rawList as any[]).map((inv: any) => ({
         id: inv.id,
@@ -719,56 +718,55 @@ const RegularInvoice: React.FC = () => {
         created_by: inv.created_by != null ? Number(inv.created_by) : null,
         notes: inv.notes ?? ''
       }));
-      setAllInvoices(list);
+      let rows = list;
+      let pages = Math.max(1, Number(response?.pagination?.totalPages) || 1);
+      if (response?.listStats) {
+        setListKpiStats(response.listStats);
+      } else {
+        setListKpiStats({
+          total: list.length,
+          pendingPayment: list.filter((inv) => inv.payment_status === 'pending').length,
+          paid: list.filter((inv) => inv.payment_status === 'paid').length,
+          pendingApproval: list.filter((inv) => inv.approval_status === 'pending_approval').length,
+        });
+        const uid = Number(user?.id);
+        const search = invoiceSearch.toLowerCase();
+        const filtered = list.filter((inv) => {
+          if (filters.payment_status && inv.payment_status !== filters.payment_status) return false;
+          if (search && !inv.invoice_number.toLowerCase().includes(search) && !inv.customer_name.toLowerCase().includes(search)) return false;
+          return listSubTab === 'pending'
+            ? inv.approval_status === 'pending_approval' && inv.approver_user_id === uid
+            : inv.created_by == null || inv.created_by === uid;
+        });
+        pages = Math.max(1, Math.ceil(filtered.length / limit));
+        rows = filtered.slice((page - 1) * limit, page * limit);
+      }
+      setTotalPages(pages);
+      if (page > pages) setPage(pages);
+      setPagedInvoices(rows);
     } catch (error) {
+      if (request !== invoiceListRequest.current) return;
       setSnackbar({
         open: true,
         message: tr('인보이스 목록을 불러오지 못했습니다.', 'Failed to load invoices.'),
         severity: 'error'
       });
     } finally {
-      setLoading(false);
+      if (request === invoiceListRequest.current) setLoading(false);
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps -- tr은 초기 로드 시점 기준
-  }, [canSelectCompany, selectedCompanyId]);
-
-  const filteredInvoices = useMemo(() => applyFilters(allInvoices), [allInvoices, applyFilters]);
-
-  const displayInvoices = useMemo(() => {
-    const uid = Number(user?.id);
-    return filteredInvoices.filter((inv) => {
-      if (listSubTab === 'pending') {
-        return inv.approval_status === 'pending_approval' && Number(inv.approver_user_id) === uid;
-      }
-      if (inv.created_by == null || Number.isNaN(Number(inv.created_by))) {
-        return true;
-      }
-      return Number(inv.created_by) === uid;
-    });
-  }, [filteredInvoices, listSubTab, user?.id]);
-
-  const pagedInvoices = useMemo(() => {
-    const perPage = 15;
-    return displayInvoices.slice((page - 1) * perPage, page * perPage);
-  }, [displayInvoices, page]);
-
-  useEffect(() => {
-    setTotalPages(Math.max(1, Math.ceil(displayInvoices.length / 15)));
-  }, [displayInvoices.length]);
+  }, [canSelectCompany, selectedCompanyId, page, listSubTab, filters.payment_status, invoiceSearch, user?.id]);
 
   useEffect(() => {
     if (menuFlags.menusLoading || !menuFlags.canRead) return;
     void loadInvoices();
+    return () => { invoiceListRequest.current++; };
   }, [loadInvoices, menuFlags.menusLoading, menuFlags.canRead]);
 
   useEffect(() => {
     if (menuFlags.menusLoading || createGuard.allowed) return;
     if (isCreating) setIsCreating(false);
   }, [menuFlags.menusLoading, createGuard.allowed, isCreating]);
-
-  useEffect(() => {
-    setPage(1);
-  }, [filters.payment_status, filters.search, listSubTab, selectedCompanyId]);
 
   useEffect(() => {
     loadCompanies();
@@ -778,14 +776,12 @@ const RegularInvoice: React.FC = () => {
     if (!canSelectCompany) return;
     const loadRootCompanies = async () => {
       try {
-        const response = await api.get('/companies');
-        if (response.data?.success) {
-          const list = (response.data.data || []).map((c: any) => ({
-            id: Number(c.id),
-            name: String(c.name || c.company_name || ''),
-          }));
-          setRootCompanies(list.filter((c: { id: number; name: string }) => c.id > 0 && c.name));
-        }
+        const rows = await useReferenceDataStore.getState().fetchCompanies(false, { view: 'options' });
+        const list = rows.map((c: any) => ({
+          id: Number(c.id),
+          name: String(c.name || c.company_name || ''),
+        }));
+        setRootCompanies(list.filter((c: { id: number; name: string }) => c.id > 0 && c.name));
       } catch {
         /* ignore */
       }
@@ -1446,13 +1442,14 @@ const RegularInvoice: React.FC = () => {
             }
           : prev
       ));
-      setAllInvoices((prev) =>
+      setPagedInvoices((prev) =>
         prev.map((invoice) =>
           invoice.id === targetInvoice.id
             ? { ...invoice, status: 'paid', payment_status: 'paid' }
             : invoice
         )
       );
+      await loadInvoices();
       showSnackbar(tr('정산 완료 처리되었습니다.', 'Settlement completed.'), 'success');
     } catch (error: any) {
       showSnackbar(error?.response?.data?.message || tr('정산 완료 처리 중 오류가 발생했습니다.', 'An error occurred during settlement.'), 'error');
@@ -1845,16 +1842,6 @@ const RegularInvoice: React.FC = () => {
 
   const activeActionInvoice = pagedInvoices.find(invoice => invoice.id === invoiceActions?.id);
 
-  const listKpiStats = useMemo(
-    () => ({
-      total: allInvoices.length,
-      pendingPayment: allInvoices.filter((inv) => inv.payment_status === 'pending').length,
-      paid: allInvoices.filter((inv) => inv.payment_status === 'paid').length,
-      pendingApproval: allInvoices.filter((inv) => inv.approval_status === 'pending_approval').length,
-    }),
-    [allInvoices]
-  );
-
   return (
     <Box sx={{ ...mvsPageRootSx }}>
       <MvsPageHeader
@@ -1870,6 +1857,7 @@ const RegularInvoice: React.FC = () => {
                   options={companyFilterOptions}
                   value={selectedCompanyOption}
                   onChange={(_, next) => {
+                    setPage(1);
                     if (!next || next.id === '') setSelectedCompanyId('');
                     else setSelectedCompanyId(Number(next.id));
                   }}
@@ -2021,6 +2009,7 @@ const RegularInvoice: React.FC = () => {
                 value={filters.payment_status}
                 onChange={(e) => {
                   const value = String(e.target.value);
+                  setPage(1);
                   setFilters({ ...filters, payment_status: value.toLowerCase() === 'all' ? '' : value });
                 }}
                 InputLabelProps={{ shrink: true }}
@@ -2038,6 +2027,8 @@ const RegularInvoice: React.FC = () => {
                 startIcon={<FilterIcon sx={{ fontSize: 18 }} />}
                 disabled={loading}
                 onClick={() => {
+                  setPage(1);
+                  setInvoiceSearch('');
                   setFilters({ payment_status: '', search: '' });
                   if (canSelectCompany) setSelectedCompanyId('');
                 }}

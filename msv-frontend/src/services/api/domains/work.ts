@@ -191,8 +191,12 @@ export const workBoardService = {
     const response = await api.post('/work/boards', data);
     return response.data;
   },
-  getBoard: async (boardId: number, options?: { light?: boolean }) => {
-    const params = options?.light ? { light: '1' } : undefined;
+  getCardContent: async (boardId: number, cardId: number) => {
+    const response = await api.get(`/work/boards/${boardId}/cards/${cardId}/content`);
+    return response.data;
+  },
+  getBoard: async (boardId: number, options?: { light?: boolean; view?: 'summary' | 'move' }) => {
+    const params = options?.light ? { light: '1', view: options.view } : undefined;
     const response = await api.get(`/work/boards/${boardId}`, { params });
     return response.data;
   },

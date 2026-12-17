@@ -193,7 +193,7 @@ const SystemLoginHistoryTab: React.FC = () => {
       return;
     }
     try {
-      const companyList = await useReferenceDataStore.getState().fetchCompanies();
+      const companyList = await useReferenceDataStore.getState().fetchCompanies(false, { view: 'options' });
       setCompanies(companyList);
 
       if (!companyList.length) {

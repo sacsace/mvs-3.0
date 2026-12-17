@@ -40,7 +40,7 @@ export const useAccountingCompany = () => {
     let cancelled = false;
     const cache = useReferenceDataStore.getState();
     const request = canSelectCompany
-      ? cache.fetchCompanies()
+      ? cache.fetchCompanies(false, { view: 'options' })
       : cache.fetchCompanyById(Number(user?.company_id)).then((company) => company ? [company] : []);
     void request.then((rows) => {
       if (!cancelled) setCompanies(rows);

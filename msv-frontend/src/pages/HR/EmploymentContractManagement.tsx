@@ -458,7 +458,7 @@ const EmploymentContractManagement: React.FC = () => {
   const loadCompanies = useCallback(async () => {
     if (!canSelectCompany) return;
     try {
-      const rows = await useReferenceDataStore.getState().fetchCompanies();
+      const rows = await useReferenceDataStore.getState().fetchCompanies(false, { view: 'options' });
       const mapped = rows
         .map((c: any) => ({
           id: Number(c.id),

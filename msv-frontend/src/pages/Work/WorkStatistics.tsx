@@ -713,7 +713,7 @@ const WorkStatistics: React.FC = () => {
       return;
     }
     try {
-      const rows = await useReferenceDataStore.getState().fetchCompanies();
+      const rows = await useReferenceDataStore.getState().fetchCompanies(false, { view: 'options' });
       const mapped = rows.map((c: any) => ({
         id: Number(c.id),
         name: String(c.name || `Company ${c.id}`),

@@ -1,5 +1,5 @@
 import React, { ChangeEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import ExcelJS from 'exceljs';
+import type ExcelJS from 'exceljs';
 import {
   Alert,
   Autocomplete,
@@ -31,7 +31,7 @@ import type { PayrollGridRow } from './payroll/payrollGridTypes';
 import { formatOtHourDisplay } from './payroll/payrollGridUtils';
 import { generatePayslipEmailArtifacts, payslipBlobToBase64 } from './payrollPayslipPdf';
 import { buildPayslipEmailHtml } from './payslipEmailHtml';
-import { payrollService, companyService } from '../../services/api';
+import { payrollService } from '../../services/api';
 import { shortCompanyName, type PayslipCompanyInfo, toPayslipCompanyInfo } from './PayslipContent';
 import {
   companySelectListboxSlotProps,
@@ -706,8 +706,7 @@ const PayslipSendSystem: React.FC = () => {
     let cancelled = false;
     (async () => {
       try {
-        const res = await companyService.getCompanies();
-        const rows = Array.isArray(res?.data) ? res.data : Array.isArray(res) ? res : [];
+        const rows = await useReferenceDataStore.getState().fetchCompanies(false, { view: 'options' });
         if (cancelled) return;
         const list = rows
           .map((c: any) => ({
@@ -767,6 +766,7 @@ const PayslipSendSystem: React.FC = () => {
     setNotice('');
     setError('');
     try {
+      const { default: ExcelJS } = await import('exceljs');
       const workbook = new ExcelJS.Workbook();
       await workbook.xlsx.load(await file.arrayBuffer());
       const sheet = workbook.worksheets[0];

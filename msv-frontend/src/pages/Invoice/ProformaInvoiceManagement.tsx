@@ -71,7 +71,7 @@ import {
 import { useTranslation } from 'react-i18next';
 import { useSearchParams } from 'react-router-dom';
 import { useStore } from '../../store';
-import { api, accountingService, partnerService, companyService } from '../../services/api';
+import { accountingService, partnerService, companyService } from '../../services/api';
 import { useReferenceDataStore } from '../../store/referenceDataStore';
 import {
   companySelectListboxSlotProps,
@@ -777,14 +777,12 @@ const ProformaInvoiceManagement: React.FC = () => {
     if (!canSelectCompany) return;
     const loadRootCompanies = async () => {
       try {
-        const response = await api.get('/companies');
-        if (response.data?.success) {
-          const list = (response.data.data || []).map((c: any) => ({
-            id: Number(c.id),
-            name: String(c.name || c.company_name || ''),
-          }));
-          setRootCompanies(list.filter((c: { id: number; name: string }) => c.id > 0 && c.name));
-        }
+        const rows = await useReferenceDataStore.getState().fetchCompanies(false, { view: 'options' });
+        const list = rows.map((c: any) => ({
+          id: Number(c.id),
+          name: String(c.name || c.company_name || ''),
+        }));
+        setRootCompanies(list.filter((c: { id: number; name: string }) => c.id > 0 && c.name));
       } catch {
         /* ignore */
       }

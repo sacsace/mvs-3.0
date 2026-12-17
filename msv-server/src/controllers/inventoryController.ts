@@ -4,11 +4,13 @@ import { Product, InventoryTransaction, ProductCategory, ProductUnit, InventoryL
 import { Op, Sequelize } from 'sequelize';
 import sequelize from '../config/database';
 import * as XLSX from 'xlsx';
+import { schemaInitializer } from '../utils/schemaInitializer';
 import { resolveCompanyId } from '../utils/companyScope';
 
 /** DB 스키마가 초기 마이그레이션만 적용된 경우 company_id / unit_price 등 누락 보정 */
-const ensureInventoryTransactionColumns = async () => {
-  try {
+const ensureInventoryTransactionColumns = schemaInitializer(
+  '[inventory] ensureInventoryTransactionColumns skipped:',
+  async () => {
     await sequelize.query(`
       ALTER TABLE inventory_transactions
       ADD COLUMN IF NOT EXISTS company_id INTEGER;
@@ -114,10 +116,8 @@ const ensureInventoryTransactionColumns = async () => {
     await sequelize.query(`
       ALTER TABLE inventory_transactions ALTER COLUMN created_by SET NOT NULL;
     `).catch(() => {});
-  } catch (error) {
-    console.warn('[inventory] ensureInventoryTransactionColumns skipped:', error);
   }
-};
+);
 
 // 제품 목록 조회
 export const getProducts = async (req: RequestWithUser, res: Response) => {
@@ -585,7 +585,9 @@ export const adjustStock = async (req: RequestWithUser, res: Response) => {
 // 재고 보고서 통계 조회
 export const getInventoryReport = async (req: RequestWithUser, res: Response) => {
   try {
-    await ensureInventoryTransactionColumns();
+    const summaryOnly = req.query.view === 'summary';
+    const includeProducts = req.query.view === 'products';
+    if (!summaryOnly) await ensureInventoryTransactionColumns();
     const tenant_id = req.user.tenant_id;
     const company_id = resolveCompanyId(req);
     
@@ -598,7 +600,14 @@ export const getInventoryReport = async (req: RequestWithUser, res: Response) =>
 
     // 전체 제품 조회
     const allProducts = await (Product as any).findAll({
-      where: { tenant_id, company_id, status: 'active' }
+      where: { tenant_id, company_id, status: 'active' },
+      attributes: [
+        'category', 'stock_quantity', 'unit_price', 'min_stock_level',
+        ...(!summaryOnly ? ['id', 'name', 'product_code'] : []),
+        ...(includeProducts ? ['max_stock_level', 'updated_at'] : []),
+      ],
+      ...(includeProducts ? { order: [['created_at', 'DESC']] } : {}),
+      raw: true,
     });
 
     // 통계 계산
@@ -638,6 +647,11 @@ export const getInventoryReport = async (req: RequestWithUser, res: Response) =>
       value: stats.value,
       count: stats.count
     }));
+
+    const stats = { totalProducts, totalValue, lowStockItems, outOfStockItems, averageTurnover: 0 };
+    if (summaryOnly) {
+      return res.json({ success: true, data: { stats, categoryDistribution } });
+    }
 
     // 최근 6개월 재고 변동 추이 (거래 내역 기반)
     const sixMonthsAgo = new Date();
@@ -681,13 +695,8 @@ export const getInventoryReport = async (req: RequestWithUser, res: Response) =>
     res.json({
       success: true,
       data: {
-        stats: {
-          totalProducts,
-          totalValue,
-          lowStockItems,
-          outOfStockItems,
-          averageTurnover: 0 // 추후 계산 로직 추가 가능
-        },
+        stats,
+        ...(includeProducts ? { products: allProducts } : {}),
         categoryDistribution,
         monthlyTransactions: monthlyTransactions.map((t: any) => ({
           month: new Date(t.get('month')).toLocaleDateString('ko-KR', { month: 'long' }),

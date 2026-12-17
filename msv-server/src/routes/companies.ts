@@ -185,9 +185,11 @@ router.get('/', authenticateToken, async (req, res) => {
       }
     }
 
+    const optionsOnly = req.query.view === 'options';
     const cacheKey = buildReferenceCacheKey([
       'ref',
       'companies',
+      optionsOnly ? 'options' : 'full',
       tenantId,
       userRole,
       userCompanyId ?? '',
@@ -200,10 +202,11 @@ router.get('/', authenticateToken, async (req, res) => {
     
     let companies: any[] = await (Company as any).findAll({
       where: whereClause,
+      ...(optionsOnly ? { attributes: ['id', 'name', 'tenant_id', 'login_period_end'], raw: true } : {}),
       order: [['created_at', 'DESC']]
     });
 
-    companies = await enrichCompanyList(companies);
+    if (!optionsOnly) companies = await enrichCompanyList(companies);
 
     // root/audit 회사 선택 목록: 사용 종료 회사 제외 (회사 관리는 include_expired=1)
     // 일반 사용자는 소속 회사 1건만 보므로 기간과 무관하게 반환
@@ -216,7 +219,8 @@ router.get('/', authenticateToken, async (req, res) => {
       );
     }
 
-    const payload = { success: true, data: companies };
+    const data = optionsOnly ? companies.map(({ id, name, tenant_id }) => ({ id, name, tenant_id })) : companies;
+    const payload = { success: true, data };
     await referenceCacheSet(cacheKey, JSON.stringify(payload));
     
     res.json(payload);

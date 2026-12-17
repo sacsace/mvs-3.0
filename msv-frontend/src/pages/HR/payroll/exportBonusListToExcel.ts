@@ -1,4 +1,4 @@
-import ExcelJS from 'exceljs';
+import type ExcelJS from 'exceljs';
 import { downloadExcelWorkbook } from '../../../utils/excelExportStyle';
 
 export type BonusExcelRow = {
@@ -30,6 +30,7 @@ export async function exportBonusListToExcel(
   headers: string[],
   filename: string
 ) {
+  const { default: ExcelJS } = await import('exceljs');
   const workbook = new ExcelJS.Workbook();
   const sheet = workbook.addWorksheet('Bonus');
   const headerRow = sheet.addRow(headers);

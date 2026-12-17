@@ -1,4 +1,3 @@
-import ExcelJS from 'exceljs';
 import { getGlAccountLabel } from './glAccountLabel';
 import { addSheetFromAoA, downloadExcelWorkbook } from './excelExportStyle';
 
@@ -55,6 +54,7 @@ export const exportProfitAndLossExcel = async ({
   language: string;
   filePrefix?: string;
 }) => {
+  const { default: ExcelJS } = await import('exceljs');
   const workbook = new ExcelJS.Workbook();
   addSheetFromAoA(
     workbook,
@@ -106,6 +106,7 @@ export const exportBalanceSheetExcel = async ({
   language: string;
   filePrefix?: string;
 }) => {
+  const { default: ExcelJS } = await import('exceljs');
   const workbook = new ExcelJS.Workbook();
   addSheetFromAoA(
     workbook,

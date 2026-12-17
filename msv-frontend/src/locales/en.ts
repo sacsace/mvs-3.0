@@ -3469,6 +3469,8 @@ export default {
       periodQuarter: 'Quarter',
       periodYear: 'Year',
       categoryLabel: 'Category',
+      selectCompany: 'Select a company',
+      companyLoadFailed: 'No companies could be loaded. Select Refresh to try again.',
       allCategories: 'All',
       refresh: 'Refresh',
       print: 'Print',

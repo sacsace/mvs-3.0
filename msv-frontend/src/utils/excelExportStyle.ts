@@ -1,4 +1,4 @@
-import ExcelJS from 'exceljs';
+import type ExcelJS from 'exceljs';
 
 /** MSV Excel export standard font size */
 export const EXCEL_EXPORT_FONT_SIZE = 9;

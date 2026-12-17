@@ -49,7 +49,11 @@ test('uploads a pasted receipt image to the current draft using the selected inv
 });
 jest.mock('../../store/referenceDataStore', () => ({
   useReferenceDataStore: {
-    getState: () => ({ fetchCompanyById: async () => null, fetchUsers: async () => [] }),
+    getState: () => ({
+      fetchCompanies: () => jest.requireMock('../../services/api').companyService.getCompanies(),
+      fetchCompanyById: async () => null,
+      fetchUsers: async () => [],
+    }),
   },
 }));
 jest.mock('../../context/MenuPermissionContext', () => ({

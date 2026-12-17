@@ -147,9 +147,9 @@ export const inventoryService = {
     return response.data;
   },
 
-  getInventoryReport: async (companyId?: number | null) => {
+  getInventoryReport: async (companyId?: number | null, view?: 'summary' | 'products') => {
     const response = await api.get('/inventory/report', {
-      params: companyParams(companyId),
+      params: { ...companyParams(companyId), view },
     });
     return response.data;
   },

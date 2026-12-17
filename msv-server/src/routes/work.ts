@@ -71,6 +71,7 @@ import {
   updateWorkBoardCard,
   moveWorkBoardCard,
   deleteWorkBoardCard,
+  getWorkBoardCardContent,
   getWorkBoardCardComments,
   createWorkBoardCardComment,
   deleteWorkBoardCardComment,
@@ -295,6 +296,11 @@ router.delete(
   restrictAuditToReadOnly,
   requireMenuPermission(MENU_WORK_PROJECTS, 'can_delete'),
   deleteWorkBoardCard
+);
+router.get(
+  '/boards/:boardId/cards/:cardId/content',
+  requireMenuPermission(MENU_WORK_PROJECTS, 'can_view'),
+  getWorkBoardCardContent
 );
 router.get(
   '/boards/:boardId/cards/:cardId/comments',

@@ -744,6 +744,20 @@ export const getWorkBoardDetail = async (req: RequestWithUser, res: Response) =>
 
     const light = String(req.query.light || '') === '1';
 
+    const summary = light && req.query.view === 'summary';
+    if (light && req.query.view === 'move') {
+      // 이동 시 담당자와 마지막 삽입 위치만 필요하다.
+      const lists = await WorkBoardList.findAll({
+        where: { board_id: board.id },
+        include: [
+          { model: User, as: 'assignee', attributes: ['id', 'username', 'userid', 'email', 'avatar_url'], required: false },
+          { model: WorkBoardCard, as: 'cards', attributes: ['id'], separate: true },
+        ],
+        order: [['position', 'ASC'], ['id', 'ASC']],
+      });
+      return res.json({ success: true, data: { lists } });
+    }
+
     let full: any;
     try {
       full = await WorkBoard.findByPk(board.id, {
@@ -763,7 +777,7 @@ export const getWorkBoardDetail = async (req: RequestWithUser, res: Response) =>
     if (payload?.lists && Array.isArray(payload.lists)) {
       for (const list of payload.lists) {
         if (!Array.isArray(list.cards)) continue;
-        list.cards = list.cards.map((card: any) => enrichCardForBoardList(card, user.id));
+        list.cards = list.cards.map((card: any) => enrichCardForBoardList(card, user.id, summary));
       }
     }
 
@@ -1860,12 +1874,23 @@ const buildCardCommentReadAt = (comments: unknown): string => {
   return new Date().toISOString();
 };
 
-const enrichCardForBoardList = (card: any, userId?: number) => {
+const enrichCardForBoardList = (card: any, userId?: number, summary = false) => {
   const comments = Array.isArray(card?.comments) ? card.comments : [];
   card.comment_count = comments.length;
   card.has_unread_comments = cardHasUnreadComments(card, userId);
   card.attachment_count = normalizeBoardCardAttachments(card?.attachments).length;
   if ('comment_reads' in card) delete card.comment_reads;
+  if (summary) {
+    delete card.comments;
+    const description = card.description || '';
+    // 본문 검색은 유지하고 원본 이미지와 첨부 메타데이터는 상세를 열 때만 전송한다.
+    const preview = description.replace(/data:image\/[\w.+-]+;base64,[A-Za-z0-9+/=]+/gi, '');
+    if (preview !== description || card.attachment_count > 0) {
+      card.detail_deferred = true;
+      card.description = preview;
+      delete card.attachments;
+    }
+  }
   return card;
 };
 
@@ -1889,6 +1914,25 @@ const markCardCommentsReadForUser = async (card: WorkBoardCard, userId: number, 
   return reads;
 };
 
+export const getWorkBoardCardContent = async (req: RequestWithUser, res: Response) => {
+  try {
+    const user = req.user!;
+    const { board, member } = await findBoardForUser(Number(req.params.boardId), user);
+    if (!board || (!member && user.role !== 'root' && user.role !== 'audit')) {
+      return res.status(404).json({ success: false, message: '권한이 없습니다.' });
+    }
+    const card = await WorkBoardCard.findByPk(Number(req.params.cardId), {
+      attributes: ['id', 'description', 'attachments'],
+      include: [{ model: WorkBoardList, as: 'list', attributes: [], where: { board_id: board.id }, required: true }],
+    });
+    if (!card) return res.status(404).json({ success: false, message: '카드를 찾을 수 없습니다.' });
+    return res.json({ success: true, data: card });
+  } catch (error) {
+    console.error('getWorkBoardCardContent:', error);
+    return res.status(500).json({ success: false, message: '카드 조회에 실패했습니다.' });
+  }
+};
+
 export const getWorkBoardCardComments = async (req: RequestWithUser, res: Response) => {
   try {
     const user = req.user!;
@@ -1900,6 +1944,7 @@ export const getWorkBoardCardComments = async (req: RequestWithUser, res: Respon
     }
 
     const card = await WorkBoardCard.findByPk(cardId, {
+      attributes: ['id'],
       include: [{ model: WorkBoardList, as: 'list' }]
     });
     if (!card || (card as any).list.board_id !== board.id) {
@@ -2197,6 +2242,7 @@ export const markWorkBoardCardCommentsRead = async (req: RequestWithUser, res: R
     }
 
     const card = await WorkBoardCard.findByPk(cardId, {
+      attributes: ['id', 'comment_reads'],
       include: [{ model: WorkBoardList, as: 'list' }]
     });
     if (!card || (card as any).list.board_id !== board.id) {

@@ -56,7 +56,7 @@ import { CSS } from '@dnd-kit/utilities';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
 import { useTheme } from '@mui/material/styles';
-import { api, projectService } from '../../services/api';
+import { projectService } from '../../services/api';
 import { useReferenceDataStore, filterActiveCompanyUsers } from '../../store/referenceDataStore';
 import { useMenuStore, useStore } from '../../store';
 import {
@@ -547,22 +547,19 @@ const ProjectManagement: React.FC = () => {
 
   const loadCompanies = useCallback(async () => {
     try {
-      const response = await api.get('/companies');
-      if (response.data.success) {
-        const list = Array.isArray(response.data.data) ? response.data.data : [];
-        setCompanies(list);
-        setSelectedCompanyId((prev) => {
-          const ids = list
-            .map((c: any) => Number(c.id))
-            .filter((id: number) => Number.isFinite(id) && id > 0);
-          if (typeof prev === 'number' && ids.includes(prev)) return prev;
-          const loginId = Number(user?.company_id);
-          if (Number.isFinite(loginId) && loginId > 0 && ids.includes(loginId)) {
-            return loginId;
-          }
-          return prev === '' ? '' : prev;
-        });
-      }
+      const list = await useReferenceDataStore.getState().fetchCompanies(false, { view: 'options' });
+      setCompanies(list);
+      setSelectedCompanyId((prev) => {
+        const ids = list
+          .map((c: any) => Number(c.id))
+          .filter((id: number) => Number.isFinite(id) && id > 0);
+        if (typeof prev === 'number' && ids.includes(prev)) return prev;
+        const loginId = Number(user?.company_id);
+        if (Number.isFinite(loginId) && loginId > 0 && ids.includes(loginId)) {
+          return loginId;
+        }
+        return prev === '' ? '' : prev;
+      });
     } catch {
       /* ignore */
     }

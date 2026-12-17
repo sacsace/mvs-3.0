@@ -82,7 +82,7 @@ import {
 import { useStore, useMenuStore } from '../../store';
 import { useReferenceDataStore } from '../../store/referenceDataStore';
 import { useMenuRoutePermissionFlags } from '../../hooks/useMenuRoutePermissionFlags';
-import { companyService, vacationService } from '../../services/api';
+import { vacationService } from '../../services/api';
 import { getUploadUrl } from '../../utils/uploadUrl';
 import { useTranslation } from 'react-i18next';
 import DepartmentLeaveCalendar, { CALENDAR_DEPARTMENT_ALL_VALUE } from './DepartmentLeaveCalendar';
@@ -512,8 +512,7 @@ const VacationManagement: React.FC = () => {
     const tenantId = Number(user?.tenant_id);
     void (async () => {
       try {
-        const res = await companyService.getCompanies();
-        const rows = Array.isArray(res?.data) ? res.data : Array.isArray(res) ? res : [];
+        const rows = await useReferenceDataStore.getState().fetchCompanies(false, { view: 'options' });
         if (cancelled) return;
         setCompanyOptions(
           rows

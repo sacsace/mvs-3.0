@@ -12,11 +12,13 @@ type CacheBucket<T> = {
 type FetchCompaniesOptions = {
   /** 회사 관리: 사용 종료 회사 포함 */
   includeExpired?: boolean;
+  view?: 'options';
 };
 
 interface ReferenceDataState {
   companies: CacheBucket<any[]> | null;
   companiesAll: CacheBucket<any[]> | null;
+  companyOptions: CacheBucket<any[]> | null;
   users: CacheBucket<any[]> | null;
   partners: CacheBucket<any[]> | null;
   companyById: Record<number, CacheBucket<any>>;
@@ -44,6 +46,7 @@ const unwrapList = (res: any): any[] => {
 export const useReferenceDataStore = create<ReferenceDataState>((set, get) => ({
   companies: null,
   companiesAll: null,
+  companyOptions: null,
   users: null,
   partners: null,
   companyById: {},
@@ -51,12 +54,13 @@ export const useReferenceDataStore = create<ReferenceDataState>((set, get) => ({
   invalidateCompanies: (ids) => set((state) => {
     const companyById = ids ? { ...state.companyById } : {};
     ids?.forEach((id) => delete companyById[id]);
-    return { companyById, companies: null, companiesAll: null, companiesRevision: state.companiesRevision + 1 };
+    return { companyById, companies: null, companiesAll: null, companyOptions: null, companiesRevision: state.companiesRevision + 1 };
   }),
 
   fetchCompanies: async (force = false, options) => {
     const includeExpired = Boolean(options?.includeExpired);
-    const bucketKey = includeExpired ? 'companiesAll' : 'companies';
+    const optionsOnly = !includeExpired && options?.view === 'options';
+    const bucketKey = includeExpired ? 'companiesAll' : optionsOnly ? 'companyOptions' : 'companies';
     const existing = get()[bucketKey];
     // 진행 중이면 빈 캐시를 새로고침한 것처럼 반환하지 말고 같은 promise를 기다림
     if (!force && existing?.promise) return existing.promise;
@@ -66,7 +70,7 @@ export const useReferenceDataStore = create<ReferenceDataState>((set, get) => ({
 
     const promise = (async () => {
       const res = await companyService.getCompanies(
-        includeExpired ? { include_expired: true } : undefined
+        includeExpired ? { include_expired: true } : optionsOnly ? { view: 'options' } : undefined
       );
       return unwrapList(res);
     })();
@@ -197,7 +201,7 @@ export const useReferenceDataStore = create<ReferenceDataState>((set, get) => ({
   },
 
   invalidate: () =>
-    set({ companies: null, companiesAll: null, users: null, partners: null, companyById: {} }),
+    set({ companies: null, companiesAll: null, companyOptions: null, users: null, partners: null, companyById: {} }),
 }));
 
 /** 회사 목록에서 현재 사용자 회사 또는 첫 회사 정보 추출 */

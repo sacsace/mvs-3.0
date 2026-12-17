@@ -21,7 +21,7 @@ import {
 import { useTranslation } from 'react-i18next';
 import { alpha, useTheme } from '@mui/material/styles';
 import { mvsBodyPaginationSx } from '../../theme/mvsLayout';
-import ExcelJS from 'exceljs';
+
 import { loginInfoService } from '../../services/api';
 
 const EXCEL_EXPORT_FONT_SIZE = 9;
@@ -688,6 +688,7 @@ const LoginInfoExcelGrid = forwardRef<LoginInfoExcelGridHandle, Props>(function 
     );
     const aoa: string[][] = [header, ...body];
 
+    const { default: ExcelJS } = await import('exceljs');
     const workbook = new ExcelJS.Workbook();
     const sheet = workbook.addWorksheet('LoginInfo', {
       views: [{ showGridLines: true }]

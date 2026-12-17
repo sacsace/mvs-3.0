@@ -57,7 +57,7 @@ import {
   ExpandMore as ExpandMoreIcon,
 } from '@mui/icons-material';
 import { useTranslation } from 'react-i18next';
-import { api, companyService, partnerService } from '../../services/api';
+import { api, partnerService } from '../../services/api';
 import { useStore } from '../../store';
 import {
   formatBankAccountDisplay,
@@ -382,8 +382,7 @@ const PartnerManagement: React.FC = () => {
     let cancelled = false;
     void (async () => {
       try {
-        const res = await companyService.getCompanies();
-        const rows = Array.isArray(res?.data) ? res.data : Array.isArray(res) ? res : [];
+        const rows = await useReferenceDataStore.getState().fetchCompanies(false, { view: 'options' });
         if (cancelled) return;
         const list: Array<{ id: number; name: string }> = rows
           .map((c: any) => ({

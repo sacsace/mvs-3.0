@@ -1,3 +1,4 @@
+import { schemaInitializer } from '../utils/schemaInitializer';
 import { Request, Response } from 'express';
 import fs from 'fs';
 import path from 'path';
@@ -42,58 +43,44 @@ import { getUploadRoot } from '../utils/uploadPath';
 import { resolveRequestCompanyId } from '../utils/resolveRequestCompanyId';
 import { readPettyCashSpendingReport } from '../services/pettyCashSpendingReport';
 
-const ensureInvoiceColumns = async () => {
-  try {
-    await sequelize.query(`
-      ALTER TABLE "invoices"
-      ADD COLUMN IF NOT EXISTS "is_active" BOOLEAN NOT NULL DEFAULT true,
-      ADD COLUMN IF NOT EXISTS "invoice_category" VARCHAR(30) NOT NULL DEFAULT 'regular',
-      ADD COLUMN IF NOT EXISTS "gst_irn" VARCHAR(64),
-      ADD COLUMN IF NOT EXISTS "gst_ack_no" VARCHAR(50),
-      ADD COLUMN IF NOT EXISTS "gst_ack_date" VARCHAR(32),
-      ADD COLUMN IF NOT EXISTS "signed_qr_code" TEXT,
-      ADD COLUMN IF NOT EXISTS "irp_status" VARCHAR(32) NOT NULL DEFAULT 'draft',
-      ADD COLUMN IF NOT EXISTS "irp_last_error" TEXT,
-      ADD COLUMN IF NOT EXISTS "irp_submitted_at" TIMESTAMP WITH TIME ZONE,
-      ADD COLUMN IF NOT EXISTS "transaction_type" VARCHAR(20) NOT NULL DEFAULT 'B2B',
-      ADD COLUMN IF NOT EXISTS "gst_einvoice_payload" JSONB,
-      ADD COLUMN IF NOT EXISTS "approver_user_id" INTEGER,
-      ADD COLUMN IF NOT EXISTS "approved_at" TIMESTAMP WITH TIME ZONE,
-      ADD COLUMN IF NOT EXISTS "approval_status" VARCHAR(32);
-    `);
-  } catch (error) {
-    // Runtime 권한(ALTER TABLE) 제약으로 실패해도
-    // 기존 컬럼이 이미 있으면 생성/수정 로직은 계속 진행 가능하다.
-    console.warn('[accounting] ensureInvoiceColumns skipped:', error);
-  }
-};
+const ensureInvoiceColumns = schemaInitializer('[accounting] ensureInvoiceColumns skipped:', async () => {
+  await sequelize.query(`
+    ALTER TABLE "invoices"
+    ADD COLUMN IF NOT EXISTS "is_active" BOOLEAN NOT NULL DEFAULT true,
+    ADD COLUMN IF NOT EXISTS "invoice_category" VARCHAR(30) NOT NULL DEFAULT 'regular',
+    ADD COLUMN IF NOT EXISTS "gst_irn" VARCHAR(64),
+    ADD COLUMN IF NOT EXISTS "gst_ack_no" VARCHAR(50),
+    ADD COLUMN IF NOT EXISTS "gst_ack_date" VARCHAR(32),
+    ADD COLUMN IF NOT EXISTS "signed_qr_code" TEXT,
+    ADD COLUMN IF NOT EXISTS "irp_status" VARCHAR(32) NOT NULL DEFAULT 'draft',
+    ADD COLUMN IF NOT EXISTS "irp_last_error" TEXT,
+    ADD COLUMN IF NOT EXISTS "irp_submitted_at" TIMESTAMP WITH TIME ZONE,
+    ADD COLUMN IF NOT EXISTS "transaction_type" VARCHAR(20) NOT NULL DEFAULT 'B2B',
+    ADD COLUMN IF NOT EXISTS "gst_einvoice_payload" JSONB,
+    ADD COLUMN IF NOT EXISTS "approver_user_id" INTEGER,
+    ADD COLUMN IF NOT EXISTS "approved_at" TIMESTAMP WITH TIME ZONE,
+    ADD COLUMN IF NOT EXISTS "approval_status" VARCHAR(32);
+  `);
+});
 
-const ensureInvoiceItemColumns = async () => {
-  try {
-    await sequelize.query(`
-      ALTER TABLE "invoice_items"
-      ADD COLUMN IF NOT EXISTS "is_active" BOOLEAN NOT NULL DEFAULT true,
-      ADD COLUMN IF NOT EXISTS "hsn_sac" VARCHAR(20),
-      ADD COLUMN IF NOT EXISTS "cgst_rate" DECIMAL(7, 2) NOT NULL DEFAULT 0,
-      ADD COLUMN IF NOT EXISTS "sgst_rate" DECIMAL(7, 2) NOT NULL DEFAULT 0,
-      ADD COLUMN IF NOT EXISTS "igst_rate" DECIMAL(7, 2) NOT NULL DEFAULT 0,
-      ADD COLUMN IF NOT EXISTS "cess_rate" DECIMAL(7, 2) NOT NULL DEFAULT 0;
-    `);
-  } catch (error) {
-    console.warn('[accounting] ensureInvoiceItemColumns skipped:', error);
-  }
-};
+const ensureInvoiceItemColumns = schemaInitializer('[accounting] ensureInvoiceItemColumns skipped:', async () => {
+  await sequelize.query(`
+    ALTER TABLE "invoice_items"
+    ADD COLUMN IF NOT EXISTS "is_active" BOOLEAN NOT NULL DEFAULT true,
+    ADD COLUMN IF NOT EXISTS "hsn_sac" VARCHAR(20),
+    ADD COLUMN IF NOT EXISTS "cgst_rate" DECIMAL(7, 2) NOT NULL DEFAULT 0,
+    ADD COLUMN IF NOT EXISTS "sgst_rate" DECIMAL(7, 2) NOT NULL DEFAULT 0,
+    ADD COLUMN IF NOT EXISTS "igst_rate" DECIMAL(7, 2) NOT NULL DEFAULT 0,
+    ADD COLUMN IF NOT EXISTS "cess_rate" DECIMAL(7, 2) NOT NULL DEFAULT 0;
+  `);
+});
 
-const ensureCustomerColumns = async () => {
-  try {
-    await sequelize.query(`
-      ALTER TABLE "customers"
-      ALTER COLUMN "business_number" TYPE VARCHAR(50);
-    `);
-  } catch (error) {
-    console.warn('[accounting] ensureCustomerColumns skipped:', error);
-  }
-};
+const ensureCustomerColumns = schemaInitializer('[accounting] ensureCustomerColumns skipped:', async () => {
+  await sequelize.query(`
+    ALTER TABLE "customers"
+    ALTER COLUMN "business_number" TYPE VARCHAR(50);
+  `);
+});
 
 async function assertUserInCompany(
   userId: number,
@@ -294,56 +281,83 @@ export const getInvoices = async (req: RequestWithUser, res: Response) => {
       { invoice_category: null }
     ];
 
-    const invoices = await (Invoice as any).findAndCountAll({
-      where: whereClause,
-      include: [
-        {
-          model: Customer,
-          as: 'customer',
-          attributes: ['name', 'email']
-        },
-        {
-          model: User,
-          as: 'approver',
-          attributes: ['id', 'username', 'email'],
-          required: false
-        }
-      ],
-      limit: Number(limit),
-      offset: (Number(page) - 1) * Number(limit),
-      order: [['invoice_date', 'DESC']]
-    });
-
     const clientScope = await resolveAssignedClientScope(req.user);
-    let rows = invoices.rows;
-    let total = invoices.count;
+    const listView = req.query.view === 'regularList';
     if (clientScope.enforced) {
-      // 페이지 내 필터 대신 회사 전체에서 배정 고객만 추리기 위해 재조회
-      const allRows = await (Invoice as any).findAll({
+      // 이름 정규화가 필요한 배정 거래처도 페이지 및 전체 통계에 동일하게 적용한다.
+      const candidates = await (Invoice as any).findAll({
         where: whereClause,
-        include: [
-          {
-            model: Customer,
-            as: 'customer',
-            attributes: ['id', 'name', 'email'],
-          },
-          {
-            model: User,
-            as: 'approver',
-            attributes: ['id', 'username', 'email'],
-            required: false,
-          },
-        ],
-        order: [['invoice_date', 'DESC']],
+        attributes: ['id', 'customer_id'],
+        include: [{ model: Customer, as: 'customer', attributes: ['id', 'name'] }],
+        raw: true,
+        nest: true,
       });
-      const scoped = allRows.filter((row: any) => invoiceMatchesAssignedScope(row, clientScope));
-      total = scoped.length;
-      const start = (Number(page) - 1) * Number(limit);
-      rows = scoped.slice(start, start + Number(limit));
+      whereClause.id = {
+        [Op.in]: candidates
+          .filter((row: any) => invoiceMatchesAssignedScope(row, clientScope))
+          .map((row: any) => row.id),
+      };
     }
 
+    const pageWhere = { ...whereClause };
+    if (listView) {
+      if (req.query.tab === 'pending') {
+        pageWhere.approval_status = 'pending_approval';
+        pageWhere.approver_user_id = req.user.id;
+      } else {
+        pageWhere[Op.and] = [{ [Op.or]: [{ created_by: null }, { created_by: req.user.id }] }];
+      }
+      const paymentStatus = String(req.query.payment_status || '');
+      if (paymentStatus && paymentStatus.toLowerCase() !== 'all') pageWhere.payment_status = paymentStatus;
+      const search = String(req.query.search || '');
+      if (search) {
+        const pattern = '%' + search.replace(/[\\%_]/g, '\\$&') + '%';
+        pageWhere[Op.and] = [
+          ...(pageWhere[Op.and] || []),
+          { [Op.or]: [
+            { invoice_number: { [Op.iLike]: pattern } },
+            { '$customer.name$': { [Op.iLike]: pattern } },
+          ] },
+        ];
+      }
+    }
+
+    const [invoices, counts] = await Promise.all([
+      (Invoice as any).findAndCountAll({
+        where: pageWhere,
+        ...(listView ? {
+          attributes: [
+            'id', 'invoice_number', 'invoice_date', 'due_date', 'subtotal', 'tax_amount', 'total_amount',
+            'status', 'payment_status', 'approval_status', 'approver_user_id', 'created_by', 'notes',
+          ],
+        } : {}),
+        include: [
+          { model: Customer, as: 'customer', attributes: clientScope.enforced ? ['id', 'name', 'email'] : ['name', 'email'] },
+          ...(listView ? [] : [{ model: User, as: 'approver', attributes: ['id', 'username', 'email'], required: false }]),
+        ],
+        limit: Number(limit),
+        offset: (Number(page) - 1) * Number(limit),
+        order: [['invoice_date', 'DESC'], ['id', 'DESC']],
+      }),
+      listView ? (Invoice as any).findAll({
+        where: whereClause,
+        attributes: ['payment_status', 'approval_status', [Sequelize.fn('COUNT', Sequelize.col('id')), 'count']],
+        group: ['payment_status', 'approval_status'],
+        raw: true,
+      }) : [],
+    ]);
+    const listStats = { total: 0, pendingPayment: 0, paid: 0, pendingApproval: 0 };
+    for (const row of counts) {
+      const count = Number(row.count);
+      listStats.total += count;
+      if ((row.payment_status || 'pending') === 'pending') listStats.pendingPayment += count;
+      if (row.payment_status === 'paid') listStats.paid += count;
+      if (row.approval_status === 'pending_approval') listStats.pendingApproval += count;
+    }
+    const { rows, count: total } = invoices;
     res.json({
       success: true,
+      ...(listView ? { listStats } : {}),
       data: rows,
       pagination: {
         total,
@@ -2636,9 +2650,19 @@ export const getExpenseReports = async (req: RequestWithUser, res: Response) => 
     if (status) whereClause.status = status;
     if (priority) whereClause.priority = priority;
 
+    const dashboard = req.query.view === 'dashboard';
     const expenses = await (ExpenseReport as any).findAll({
       where: whereClause,
-      include: [{ model: Company, as: 'company', attributes: ['id', 'name'], required: false }],
+      ...(dashboard ? {
+        attributes: [
+          'id', 'company_id', 'expense_id', 'title', 'requester_id', 'requester_name', 'status',
+          'current_approver_id', 'approval_flow', 'cc_user_ids', 'items', 'attachments',
+          'total_amount', 'paid_amount', 'payment_request_status', 'bank_transfer_status',
+        ],
+        raw: true,
+      } : {
+        include: [{ model: Company, as: 'company', attributes: ['id', 'name'], required: false }],
+      }),
       order: [['created_at', 'DESC']]
     });
 
@@ -2647,19 +2671,60 @@ export const getExpenseReports = async (req: RequestWithUser, res: Response) => 
       ? expenses.filter((row: any) => expenseMatchesAssignedScope(row, clientScope))
       : expenses;
 
-    const requesterIds = Array.from(
-      new Set(
-        scopedExpenses
-          .map((row: any) => Number(row.requester_id))
-          .filter((id: number) => Number.isFinite(id) && id > 0)
-      )
-    ) as number[];
-    const orgByRequester = new Map<number, { department: string | null; position: string | null }>();
-    await Promise.all(
-      requesterIds.map(async (rid) => {
-        orgByRequester.set(rid, await resolveRequesterOrgLabels(rid, null, null));
-      })
-    );
+    if (dashboard) {
+      // 대시보드에는 수신·송금 상태 판별용 값만 전송한다. 증빙 경로와 결재 본문은 제외한다.
+      const data = scopedExpenses.map((expense: any) => {
+        const { items, attachments, approval_flow, cc_user_ids, ...fields } = expense;
+        const { meta } = mergeExpenseItemsMeta(items, {});
+        return {
+          ...fields,
+          cc_user_ids: normalizeExpenseCcUserIdsRaw(cc_user_ids),
+          approval_flow: Array.isArray(approval_flow)
+            ? approval_flow.map((step: any) => ({ approverId: step?.approverId ?? step?.approver_id }))
+            : [],
+          itemMeta: {
+            isPrepaid: meta.isPrepaid ?? meta.is_prepaid,
+            checkedById: meta.checkedById,
+            approvedById: meta.approvedById,
+          },
+          attachments: Array.isArray(attachments) ? attachments.map((item: any) => {
+            if (typeof item === 'string') return { invoiceType: 'tax' };
+            if (!item || typeof item !== 'object') return null;
+            return { invoiceType: item.invoiceType ?? item.invoice_type ?? 'tax' };
+          }) : [],
+        };
+      });
+      return res.json({ success: true, data });
+    }
+
+    // 전표의 당시 부서·직책은 유지하고 누락된 신청자만 한 번에 조회한다.
+    const requesterIds = Array.from(new Set(scopedExpenses
+      .filter((row: any) => !String(row.requester_department || '').trim() || !String(row.requester_position || '').trim())
+      .map((row: any) => Number(row.requester_id))
+      .filter((id: number) => Number.isFinite(id) && id > 0)));
+    const orgByRequester = new Map<number, { department: string; position: string }>();
+    if (requesterIds.length) {
+      try {
+        const users = await (User as any).findAll({
+          where: { id: { [Op.in]: requesterIds }, tenant_id },
+          attributes: ['id', 'department', 'position'],
+          include: [
+            { model: Department, as: 'departmentEntity', attributes: ['name'], required: false },
+            { model: Position, as: 'positionEntity', attributes: ['name'], required: false },
+          ],
+          raw: true,
+          nest: true,
+        });
+        for (const user of users) {
+          orgByRequester.set(Number(user.id), {
+            department: String(user.department || '').trim() || String(user.departmentEntity?.name || '').trim(),
+            position: String(user.position || '').trim() || String(user.positionEntity?.name || '').trim(),
+          });
+        }
+      } catch (err) {
+        console.warn('[expense] requester organization lookup failed:', (err as any)?.message || err);
+      }
+    }
 
     res.json({
       success: true,

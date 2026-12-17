@@ -3,13 +3,17 @@ import { api } from '../client';
 export type GetCompaniesParams = {
   /** true면 MVS 사용 종료 회사도 포함 (회사 관리용). 기본 false */
   include_expired?: boolean;
+  view?: 'options';
 };
 
 export const companyService = {
   // 회사 목록 조회
   getCompanies: async (params?: GetCompaniesParams) => {
     const response = await api.get('/company', {
-      params: params?.include_expired ? { include_expired: '1' } : undefined,
+      params: {
+        ...(params?.include_expired ? { include_expired: '1' } : {}),
+        ...(params?.view ? { view: params.view } : {}),
+      },
     });
     return response.data;
   },

@@ -454,7 +454,7 @@ const WorkBoardsPage: React.FC = () => {
     (async () => {
       try {
         const store = useReferenceDataStore.getState();
-        const list = await store.fetchCompanies();
+        const list = await store.fetchCompanies(false, { view: 'options' });
         if (cancelled) return;
         let scoped = Array.isArray(list) ? list : [];
         // 목록이 비었거나 로그인 회사가 없으면 단건 조회로 보강
