@@ -47,6 +47,24 @@ test('uploads a pasted receipt image to the current draft using the selected inv
     99, [expect.objectContaining({ type: 'image/png' })], 'proforma'
   ));
 });
+test.each(['Gst', 'Tds'])('offers optional supporting documents on %s vouchers without invoice controls', async (type) => {
+  (companyService.getCompanies as jest.Mock).mockResolvedValue([{ id: 20, name: 'Minsub Ventures' }]);
+  (accountingService.getExpenseReports as jest.Mock).mockResolvedValue({ success: true, data: [] });
+  (accountingService.uploadExpenseReceiptById as jest.Mock).mockResolvedValue({
+    success: true, data: { id: 99, attachments: [{ path: 'expense-receipts/reference.xlsx', invoiceType: 'reference' }] },
+  });
+
+  render(<MemoryRouter><ExpenseApproval /></MemoryRouter>);
+  fireEvent.click(await screen.findByRole('button', { name: 'expenseApproval.actions.requestExpense' }));
+  fireEvent.click(await screen.findByRole('radio', { name: 'expenseApproval.voucher.formType' + type }));
+  expect(screen.getByText('expenseApproval.voucher.referenceAttachmentsOptional')).toBeInTheDocument();
+  expect(screen.getByRole('textbox', { name: 'expenseApproval.voucher.remarksIfAny' })).not.toBeRequired();
+  expect(screen.queryByRole('radio', { name: 'expenseApproval.voucher.invoiceTypeTax' })).not.toBeInTheDocument();
+  const file = new File(['sheet'], 'GST details.xlsx', { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+  fireEvent.change(screen.getByLabelText('expenseApproval.voucher.referenceUpload', { selector: 'input' }), { target: { files: [file] } });
+  await waitFor(() => expect(accountingService.uploadExpenseReceiptById).toHaveBeenCalledWith(99, [file], 'reference'));
+  expect(await screen.findByText('expenseApproval.voucher.referenceAttachment')).toBeInTheDocument();
+});
 jest.mock('../../store/referenceDataStore', () => ({
   useReferenceDataStore: {
     getState: () => ({

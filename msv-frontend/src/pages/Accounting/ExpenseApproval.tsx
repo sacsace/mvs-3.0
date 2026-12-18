@@ -178,10 +178,11 @@ const defaultStatusFilterForTab = (tab: string) =>
 const defaultTransferStatusFiltersForTab = (): string[] => [...DEFAULT_TRANSFER_STATUS_FILTERS];
 
 type ExpenseInvoiceType = 'tax' | 'proforma' | 'none';
+type ExpenseAttachmentType = ExpenseInvoiceType | 'reference';
 
 type ExpenseAttachment = {
   path: string;
-  invoiceType: ExpenseInvoiceType;
+  invoiceType: ExpenseAttachmentType;
 };
 
 const normalizeExpenseInvoiceType = (value: unknown): ExpenseInvoiceType => {
@@ -223,7 +224,8 @@ const normalizeExpenseAttachments = (value: unknown): ExpenseAttachment[] => {
         if (!path) return null;
         return {
           path,
-          invoiceType: normalizeExpenseInvoiceType(obj.invoiceType ?? obj.invoice_type),
+          invoiceType: (obj.invoiceType ?? obj.invoice_type) === 'reference'
+            ? 'reference' : normalizeExpenseInvoiceType(obj.invoiceType ?? obj.invoice_type),
         };
       }
       return null;
@@ -4792,7 +4794,7 @@ const ExpenseApproval: React.FC = () => {
     }
     if (
       !shortfallVoucher &&
-      voucherData.formType !== 'tds' &&
+      !isStatutoryTaxVoucherForm(voucherData.formType) &&
       voucherData.formType !== 'salary_advance' &&
       voucherData.formType !== 'petty_cash' &&
       !currentAttachments.length &&
@@ -5370,7 +5372,9 @@ const ExpenseApproval: React.FC = () => {
         const displayName = getReceiptDisplayName(file.path);
         const typeLabel =
           options?.typeLabel ||
-          (file.invoiceType === 'proforma'
+          (file.invoiceType === 'reference'
+            ? t('expenseApproval.voucher.referenceAttachment')
+            : file.invoiceType === 'proforma'
             ? t('expenseApproval.voucher.invoiceTypeProforma')
             : file.invoiceType === 'none'
               ? t('expenseApproval.voucher.invoiceTypeNone')
@@ -5473,13 +5477,13 @@ const ExpenseApproval: React.FC = () => {
                     bgcolor:
                       file.invoiceType === 'proforma'
                         ? '#FEF3C7'
-                        : file.invoiceType === 'none'
+                        : (file.invoiceType === 'none' || file.invoiceType === 'reference')
                           ? '#E5E7EB'
                           : '#DCFCE7',
                     color:
                       file.invoiceType === 'proforma'
                         ? '#92400E'
-                        : file.invoiceType === 'none'
+                        : (file.invoiceType === 'none' || file.invoiceType === 'reference')
                           ? '#374151'
                           : '#166534',
                     fontSize: '0.62rem',
@@ -5514,19 +5518,16 @@ const ExpenseApproval: React.FC = () => {
     </Box>
   );
 
-  const handleUploadReceipts = async (files: FileList | File[] | null, invoiceType = receiptInvoiceType) => {
+  const handleUploadReceipts = async (files: FileList | File[] | null, invoiceType: ExpenseAttachmentType = receiptInvoiceType) => {
     // FileList는 input value 초기화 시 같이 비워지므로 즉시 스냅샷
     const selectedFiles = files && files.length > 0 ? Array.from(files) : [];
     if (selectedFiles.length === 0 || receiptUploadInFlight.current) return;
     const activeFormType =
-      viewMode === 'view' || viewMode === 'edit'
+      viewMode === 'view'
         ? resolveExpenseFormType(selectedExpense?.itemMeta)
         : voucherData.formType;
-    if (isStatutoryTaxVoucherForm(activeFormType)) {
-      setError(t('expenseApproval.errors.statutoryAttachmentNotAllowed'));
-      return;
-    }
-    const invoiceTypeForUpload: ExpenseInvoiceType = invoiceType;
+    const isReference = isStatutoryTaxVoucherForm(activeFormType);
+    const invoiceTypeForUpload: ExpenseAttachmentType = isReference ? 'reference' : invoiceType;
     if (!invoiceTypeForUpload) {
       setError(t('expenseApproval.errors.invoiceTypeRequired'));
       return;
@@ -5578,7 +5579,7 @@ const ExpenseApproval: React.FC = () => {
         (uploadingTaxInvoice ? 'RI' : 'PI');
       // Tax Invoice → RI / Proforma·인보이스 없음 → PI
       const receiptCode = uploadingTaxInvoice ? 'RI' : 'PI';
-      const renamed = selectedFiles.map((file) => {
+      const renamed = isReference ? selectedFiles : selectedFiles.map((file) => {
         const mimeExt = String(file.type || '')
           .split('/')
           .pop()
@@ -5633,7 +5634,9 @@ const ExpenseApproval: React.FC = () => {
         return;
       }
       setSuccess(
-        invoiceTypeForUpload === 'proforma'
+        invoiceTypeForUpload === 'reference'
+          ? t('expenseApproval.success.referenceAttached')
+          : invoiceTypeForUpload === 'proforma'
           ? t('expenseApproval.success.proformaAttached')
           : invoiceTypeForUpload === 'none'
             ? t('expenseApproval.success.noInvoiceAttached')
@@ -5652,7 +5655,7 @@ const ExpenseApproval: React.FC = () => {
     }
   };
 
-  const renderReceiptPasteField = (invoiceType?: ExpenseInvoiceType) => (
+  const renderReceiptPasteField = (invoiceType?: ExpenseAttachmentType) => (
     <TextField
       size="small"
       value=""
@@ -9563,6 +9566,34 @@ const ExpenseApproval: React.FC = () => {
             </Box>
             )}
 
+            {isStatutoryTaxVoucherForm(voucherData.formType) && (
+              <Box sx={{ ...sectionShellSx, mt: 2 }}>
+                <Typography variant="subtitle2" sx={sectionTitleSx}>
+                  {t('expenseApproval.voucher.referenceAttachmentsOptional')}
+                </Typography>
+                <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', mb: 1.5 }}>
+                  <Button variant="outlined" component="label" disabled={uploadingReceipts} sx={mvsBodyOutlinedBtnSx}>
+                    {uploadingReceipts ? t('expenseApproval.voucher.receiptUploading') : t('expenseApproval.voucher.referenceUpload')}
+                    <input hidden multiple type="file" aria-label={t('expenseApproval.voucher.referenceUpload')}
+                      accept=".pdf,.xls,.xlsx,.jpg,.jpeg,.png,.gif,.webp"
+                      onChange={(e) => {
+                        void handleUploadReceipts(e.target.files, 'reference');
+                        e.target.value = '';
+                      }}
+                    />
+                  </Button>
+                  {renderReceiptPasteField('reference')}
+                </Box>
+                {currentAttachments.length > 0
+                  ? renderAttachmentList(currentAttachments, {
+                      deletable: !isEdit || selectedExpense?.status === 'draft' || Boolean(selectedExpense && isRevisionRejectedExpense(selectedExpense)),
+                      onDelete: handleDeleteReceipt,
+                      typeLabel: t('expenseApproval.voucher.referenceAttachment'),
+                    })
+                  : <Typography variant="body2" color="text.secondary">{t('expenseApproval.voucher.receiptNone')}</Typography>}
+              </Box>
+            )}
+
             {showReceiptSection && (
               <>
             <Divider sx={{ my: 1.5, borderColor: alpha(theme.palette.text.primary, 0.08) }} />
@@ -11596,6 +11627,17 @@ const ExpenseApproval: React.FC = () => {
             </Box>
 
             {/* 송금 확인증 — 첨부파일 영역이 없는 TDS/GST에서 여기 노출 */}
+            {isStatutoryTaxVoucherForm(detailFormType) && (
+              <Box className="expense-pdf-plain expense-pdf-hide">
+                <Typography variant="subtitle2" sx={sectionTitleSx}>
+                  {t('expenseApproval.voucher.referenceAttachmentsOptional')}
+                </Typography>
+                {normalizeExpenseAttachments(selectedExpense.attachments).length > 0
+                  ? renderAttachmentList(selectedExpense.attachments, { typeLabel: t('expenseApproval.voucher.referenceAttachment') })
+                  : <Typography variant="body2" color="text.secondary">{t('expenseApproval.voucher.receiptNone')}</Typography>}
+              </Box>
+            )}
+
             {isStatutoryTaxVoucherForm(detailFormType) &&
               (() => {
                 const proofPaths = (selectedExpense.bankTransferLogs || [])

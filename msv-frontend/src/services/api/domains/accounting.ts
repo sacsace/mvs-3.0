@@ -403,7 +403,7 @@ export const accountingService = {
   uploadExpenseReceiptById: async (
     id: number,
     files: File[],
-    invoiceType: 'tax' | 'proforma' | 'none'
+    invoiceType: 'tax' | 'proforma' | 'none' | 'reference'
   ) => {
     const formData = new FormData();
     files.forEach((file) => formData.append('files', file));

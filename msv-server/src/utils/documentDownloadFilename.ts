@@ -43,7 +43,7 @@ export function formatDownloadDateToken(date?: Date | string | null): string {
   ].join('');
 }
 
-export type DocumentDownloadCode = 'PV' | 'PI' | 'RT' | 'RI' | 'Invoice';
+export type DocumentDownloadCode = 'PV' | 'PI' | 'RT' | 'RI' | 'Invoice' | 'REF';
 
 /**
  * 표준 패턴: `yyyyMMdd_{Code} (회사명) (세부사항).ext`
@@ -108,7 +108,7 @@ export async function finalizeExpenseReceiptFilename(options: {
   const ext = rawExt === 'jpeg' ? 'jpg' : rawExt;
 
   const code: DocumentDownloadCode =
-    options.code === 'RI' || options.code === 'PI' || options.code === 'RT' || options.code === 'Invoice'
+    options.code === 'REF' || options.code === 'RI' || options.code === 'PI' || options.code === 'RT' || options.code === 'Invoice'
       ? options.code
       : 'PI';
 

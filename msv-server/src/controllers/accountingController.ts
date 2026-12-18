@@ -2852,6 +2852,10 @@ const canRequesterEditExpenseAttachments = (expense: any) => {
   return status === 'rejected' && isRevisionRejectedExpense(expense.items);
 };
 
+const canUploadReferenceAttachment = (expense: any, userId: number) =>
+  Number(expense.requester_id) === Number(userId) &&
+  (canRequesterEditExpenseAttachments(expense) || ['submitted', 'in_review'].includes(String(expense.status)));
+
 const resolveExpenseReceiptDiskPath = (relativePath: string) => {
   const normalized = String(relativePath || '').replace(/\\/g, '/').trim();
   if (!normalized || normalized.includes('..')) return null;
@@ -2861,7 +2865,7 @@ const resolveExpenseReceiptDiskPath = (relativePath: string) => {
 const expenseHasReceipts = (attachments: any) =>
   normalizeExpenseAttachments(attachments).length > 0;
 
-type ExpenseInvoiceType = 'tax' | 'proforma' | 'none';
+type ExpenseInvoiceType = 'tax' | 'proforma' | 'none' | 'reference';
 
 type ExpenseAttachmentRecord = {
   path: string;
@@ -2870,6 +2874,7 @@ type ExpenseAttachmentRecord = {
 
 const normalizeExpenseInvoiceType = (value: unknown): ExpenseInvoiceType => {
   const raw = String(value || '').trim().toLowerCase();
+  if (raw === 'reference') return 'reference';
   if (raw === 'proforma' || raw === 'proforma_invoice' || raw === 'pi') return 'proforma';
   if (raw === 'none' || raw === 'no_invoice' || raw === 'no-invoice') return 'none';
   return 'tax';
@@ -4532,16 +4537,19 @@ export const uploadExpenseReceiptByToken = async (req: Request, res: Response) =
         (req.body && (req.body as any).invoiceType) ||
         (req.body && (req.body as any).invoice_type)
     );
+    if (invoiceType === 'reference' && !canUploadReferenceAttachment(expense, decoded.userId)) {
+      return res.status(403).json({ success: false, message: 'Supporting documents can only be attached by the requester before approval.' });
+    }
     let relativePath: string;
     try {
       const naming = await resolveExpenseReceiptNaming(expense);
       const finalized = await finalizeExpenseReceiptFilename({
         multerFilename: file.filename,
         companyName: naming.companyName,
-        detail: naming.detail,
+        detail: invoiceType === 'reference' ? path.parse(String((file as any).originalname || 'Reference')).name : naming.detail,
         date: naming.date,
         originalName: (file as any).originalname,
-        code: invoiceType === 'tax' ? 'RI' : 'PI',
+        code: invoiceType === 'reference' ? 'REF' : invoiceType === 'tax' ? 'RI' : 'PI',
       });
       relativePath = finalized.relativePath;
       res.locals.pendingReceiptPaths = [finalized.absolutePath];
@@ -4560,7 +4568,7 @@ export const uploadExpenseReceiptByToken = async (req: Request, res: Response) =
     }
     await expense.update(patch);
     res.locals.pendingReceiptPaths = [];
-    await tryFinalizeExpenseIfReady(expense, decoded.userId);
+    if (invoiceType !== 'reference') await tryFinalizeExpenseIfReady(expense, decoded.userId);
     await expense.reload();
     res.json({
       success: true,
@@ -4588,7 +4596,7 @@ export const uploadExpenseReceiptById = async (req: RequestWithUser, res: Respon
       (req.body && (req.body as any).invoiceType) ||
       (req.body && (req.body as any).invoice_type) ||
       (req.query && (req.query as any).invoiceType);
-    if (!rawType || !['tax', 'proforma', 'proforma_invoice', 'pi', 'tax_invoice', 'none', 'no_invoice', 'no-invoice'].includes(String(rawType).trim().toLowerCase())) {
+    if (!rawType || !['tax', 'proforma', 'proforma_invoice', 'pi', 'tax_invoice', 'none', 'no_invoice', 'no-invoice', 'reference'].includes(String(rawType).trim().toLowerCase())) {
       return res.status(400).json({
         success: false,
         message: '첨부 유형(Tax Invoice / Proforma Invoice (Quotation) / 인보이스 없음)을 선택해주세요.',
@@ -4601,6 +4609,9 @@ export const uploadExpenseReceiptById = async (req: RequestWithUser, res: Respon
     if (!expense) {
       return res.status(404).json({ success: false, message: '지출결의서를 찾을 수 없습니다.' });
     }
+    if (invoiceType === 'reference' && !canUploadReferenceAttachment(expense, user_id)) {
+      return res.status(403).json({ success: false, message: 'Supporting documents can only be attached by the requester before approval.' });
+    }
     const attachments = normalizeExpenseAttachments(expense.attachments);
     const newRows: ExpenseAttachmentRecord[] = [];
     const pendingReceiptPaths: string[] = [];
@@ -4612,10 +4623,10 @@ export const uploadExpenseReceiptById = async (req: RequestWithUser, res: Respon
         const finalized = await finalizeExpenseReceiptFilename({
           multerFilename: file.filename,
           companyName: naming.companyName,
-          detail: naming.detail,
+          detail: invoiceType === 'reference' ? path.parse(String((file as any).originalname || 'Reference')).name : naming.detail,
           date: naming.date,
           originalName: (file as any).originalname,
-          code: invoiceType === 'tax' ? 'RI' : 'PI',
+          code: invoiceType === 'reference' ? 'REF' : invoiceType === 'tax' ? 'RI' : 'PI',
         });
         pendingReceiptPaths.push(finalized.absolutePath);
         newRows.push({ path: finalized.relativePath, invoiceType });
@@ -4637,7 +4648,7 @@ export const uploadExpenseReceiptById = async (req: RequestWithUser, res: Respon
     }
     await expense.update(patch);
     res.locals.pendingReceiptPaths = [];
-    await tryFinalizeExpenseIfReady(expense, user_id);
+    if (invoiceType !== 'reference') await tryFinalizeExpenseIfReady(expense, user_id);
     await expense.reload();
     res.json({
       success: true,
