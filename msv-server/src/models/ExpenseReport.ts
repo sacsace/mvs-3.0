@@ -116,7 +116,7 @@ class ExpenseReport extends Model<ExpenseReportAttributes, ExpenseReportCreation
   public cc_user_ids?: number[] | null;
   public is_active?: boolean;
   public readonly created_at!: Date;
-  public readonly updated_at!: Date;
+  declare readonly updatedAt: Date;
 }
 
 ExpenseReport.init(

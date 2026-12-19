@@ -186,6 +186,7 @@ const PayrollExcelGrid: React.FC<Props> = ({
   const [ratiosOpen, setRatiosOpen] = useState(false);
   const [newColumnLabel, setNewColumnLabel] = useState('');
   const [newColumnInputMode, setNewColumnInputMode] = useState<PayrollCustomColumnInputMode>('amount');
+  const [newColumnIsDeduction, setNewColumnIsDeduction] = useState(false);
   const [newColumnFormula, setNewColumnFormula] = useState('');
   const [editColumnOpen, setEditColumnOpen] = useState(false);
   const [editColumnDraft, setEditColumnDraft] = useState<PayrollCustomColumn | null>(null);
@@ -359,7 +360,7 @@ const PayrollExcelGrid: React.FC<Props> = ({
       }
       return advanceChanged ? {
         ...prev,
-        deduct_this_month: Number(res.data.deductions),
+        deduct_this_month: Math.max(0, prev.deduct_this_month - previousAdvance + requestedAdvance),
         net_salary_payable: Number(res.data.net_salary),
         salary_advance_deduction: requestedAdvance,
         salary_advance_installments: res.data.extra_fields.salary_advance_installments,
@@ -587,6 +588,7 @@ const PayrollExcelGrid: React.FC<Props> = ({
   const resetAddColumnForm = () => {
     setNewColumnLabel('');
     setNewColumnInputMode('amount');
+    setNewColumnIsDeduction(false);
     setNewColumnFormula('');
   };
 
@@ -605,7 +607,7 @@ const PayrollExcelGrid: React.FC<Props> = ({
       onError(t('payrollManagement.errors.invalidColumnFormula'));
       return;
     }
-    const id = createCustomColumnId(label, prefs.customColumns);
+    const id = createCustomColumnId(label, prefs.customColumns, newColumnIsDeduction);
     const field = customColumnField(id);
     const nextColumn: PayrollCustomColumn = {
       id,
@@ -1095,6 +1097,13 @@ const PayrollExcelGrid: React.FC<Props> = ({
             onChange={(e) => setNewColumnLabel(e.target.value)}
             onKeyDown={(e) => e.stopPropagation()}
           />
+          <TextField select fullWidth size="small"
+            label={t('payrollManagement.dialog.columnCategory')}
+            value={newColumnIsDeduction ? 'deduction' : 'earning'}
+            onChange={(event) => setNewColumnIsDeduction(event.target.value === 'deduction')}>
+            <MenuItem value="earning">{t('payrollManagement.dialog.columnEarning')}</MenuItem>
+            <MenuItem value="deduction">{t('payrollManagement.dialog.columnDeduction')}</MenuItem>
+          </TextField>
           <FormControl fullWidth size="small">
             <InputLabel id="payroll-add-column-input-mode">
               {t('payrollManagement.dialog.columnInputModeLabel')}

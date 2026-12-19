@@ -17,6 +17,7 @@ import { getEmploymentTypeLabel } from '../../../utils/personalInfoFormat';
 import { evaluatePayrollColumnFormula } from './payrollColumnFormula';
 import {
   customColumnField,
+  isPayrollDeductionColumn,
   type PayrollCustomColumn,
   mergeColumnOrder,
   PAYROLL_DEFAULT_COLUMN_ORDER,
@@ -247,6 +248,7 @@ export function buildPayrollGridColumns({
   });
 
   const customCols: GridColDef<PayrollGridRow>[] = customColumns.map((col) => {
+    const section = isPayrollDeductionColumn(col.id) ? 'payroll-col-employee' : 'payroll-col-extra';
     const isCountFormula = col.inputMode === 'count' && Boolean(String(col.formula || '').trim());
     if (isCountFormula) {
       return colDef({
@@ -255,8 +257,8 @@ export function buildPayrollGridColumns({
         description: String(col.formula || ''),
         minWidth: 64,
         editable: allowCellEdit,
-        headerClassName: 'payroll-col-extra',
-        cellClassName: 'payroll-col-extra payroll-col-user-input payroll-col-center',
+        headerClassName: section,
+        cellClassName: `${section} payroll-col-user-input payroll-col-center`,
         ...countEditProps,
         valueGetter: (_value, row) => row.custom_allowance_inputs?.[col.id] ?? 0,
         valueSetter: (value, row) => {
@@ -296,8 +298,8 @@ export function buildPayrollGridColumns({
       headerName: col.label,
       minWidth: 64,
       editable: allowCellEdit,
-      headerClassName: 'payroll-col-extra',
-      cellClassName: 'payroll-col-extra payroll-col-user-input payroll-col-center',
+      headerClassName: section,
+      cellClassName: `${section} payroll-col-user-input payroll-col-center`,
       ...numberEditProps,
       valueGetter: (_value, row) => row.custom_allowances?.[col.id] ?? 0,
       valueSetter: (value, row) => {

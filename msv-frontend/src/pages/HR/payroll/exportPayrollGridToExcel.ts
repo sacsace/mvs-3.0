@@ -1,7 +1,7 @@
 import ExcelJS from 'exceljs';
 import type { PayrollGridRow } from './payrollGridTypes';
 import { computeTenureMonths, roundOtHour } from './payrollGridUtils';
-import { loadPayrollColumnPrefs } from './payrollColumnPrefs';
+import { isPayrollDeductionColumn, loadPayrollColumnPrefs } from './payrollColumnPrefs';
 import { loadPayrollSalaryRatios } from './payrollSalaryRatios';
 import { downloadExcelWorkbook } from '../../../utils/excelExportStyle';
 import { getEmploymentTypeLabel } from '../../../utils/personalInfoFormat';
@@ -73,7 +73,12 @@ export async function exportPayrollGridToExcel(
       constantEntries[part.label] = toInt(amount);
     }
     const customEntries: Record<string, number> = {};
+    const deductionEntries: Record<string, number> = {};
     for (const col of prefs.customColumns) {
+      if (isPayrollDeductionColumn(col.id)) {
+        deductionEntries[col.label] = toNum(row.custom_allowances?.[col.id]);
+        continue;
+      }
       const isCountFormula = col.inputMode === 'count' && Boolean(String(col.formula || '').trim());
       customEntries[col.label] = isCountFormula
         ? toInt(row.custom_allowance_inputs?.[col.id] ?? 0)
@@ -107,6 +112,7 @@ export async function exportPayrollGridToExcel(
       [t('payrollManagement.gridColumns.pfEmployee')]: toInt(row.pf_employee),
       [t('payrollManagement.gridColumns.tds')]: toInt(row.tds),
       [t('payrollManagement.gridColumns.pt')]: toInt(row.pt),
+      ...deductionEntries,
       [t('payrollManagement.gridColumns.netSalary')]: toInt(row.net_salary_payable),
     } as Record<string, string | number>;
   });

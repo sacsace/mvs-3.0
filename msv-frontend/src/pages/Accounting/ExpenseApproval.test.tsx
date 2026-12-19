@@ -111,6 +111,26 @@ test('waits for the default company before loading expenses and shows only the a
   expect(accountingService.getExpenseReports).toHaveBeenCalledWith({ company_id: 20 });
 });
 
+test('shows the company name only when viewing all companies', async () => {
+  (companyService.getCompanies as jest.Mock).mockResolvedValue([{ id: 20, name: 'Minsub Ventures' }, { id: 21, name: 'Another company' }]);
+  const report = { id: 12, title: 'Electrical Work Payment', status: 'submitted', company_id: 20, company_name: 'Minsub Ventures Private Limited', created_at: '2026-12-03' };
+  (accountingService.getExpenseReports as jest.Mock).mockResolvedValue({ success: true, data: [report] });
+
+  render(<MemoryRouter><ExpenseApproval /></MemoryRouter>);
+  expect(await screen.findByText(report.title)).toBeInTheDocument();
+  expect(screen.queryByText(report.company_name)).not.toBeInTheDocument();
+
+  const filter = screen.getByRole('combobox', { name: 'expenseApproval.filters.company' });
+  fireEvent.change(filter, { target: { value: 'expenseApproval.filters.allCompanies' } });
+  fireEvent.click(await screen.findByRole('option', { name: 'expenseApproval.filters.allCompanies' }));
+  expect(await screen.findByText(report.company_name)).toBeInTheDocument();
+
+  fireEvent.change(filter, { target: { value: 'Minsub Ventures' } });
+  fireEvent.click(await screen.findByRole('option', { name: 'Minsub Ventures' }));
+  await waitFor(() => expect(screen.queryByText(report.company_name)).not.toBeInTheDocument());
+  expect(await screen.findByText(report.title)).toBeInTheDocument();
+});
+
 test('selects the displayed range between two PDF checkboxes on Shift-click', async () => {
   (companyService.getCompanies as jest.Mock).mockResolvedValue([{ id: 20, name: 'Minsub Ventures' }]);
   (accountingService.getExpenseReports as jest.Mock).mockResolvedValue({
@@ -129,6 +149,23 @@ test('selects the displayed range between two PDF checkboxes on Shift-click', as
   expect(checkboxes[3]).not.toBeChecked();
   fireEvent.click(checkboxes[1]);
   expect(checkboxes[1]).not.toBeChecked();
+});
+
+test('shows the correction reason in a dialog when a returned voucher is clicked', async () => {
+  (companyService.getCompanies as jest.Mock).mockResolvedValue([{ id: 20, name: 'Minsub Ventures' }]);
+  (accountingService.getExpenseReports as jest.Mock).mockResolvedValue({
+    success: true,
+    data: [{
+      id: 11, title: 'Returned voucher', status: 'rejected', company_id: 20, created_at: '2026-12-03',
+      items: { rows: [], meta: { revisionRejected: true, revisionRejectReason: 'Has The Payment Already Been Made, Or Do We Still Need To Make The Payment?' } },
+    }],
+  });
+  render(<MemoryRouter><ExpenseApproval /></MemoryRouter>);
+
+  fireEvent.click(await screen.findByText('Returned voucher'));
+  expect(await screen.findByRole('dialog', { name: 'expenseApproval.detail.revisionRejectComment' })).toBeInTheDocument();
+  expect(screen.getByText('Has the payment already been made, or do we still need to make the payment?')).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'expenseApproval.detail.openVoucher' })).toBeEnabled();
 });
 
 test('offers deletion only for expenses without a protected petty cash record', async () => {
@@ -206,7 +243,8 @@ test('warns about a duplicate vendor name or GST number before submitting', asyn
 
   render(<MemoryRouter><ExpenseApproval /></MemoryRouter>);
   fireEvent.click(await screen.findByRole('button', { name: 'expenseApproval.actions.requestExpense' }));
-  const name = await screen.findByLabelText('expenseApproval.voucher.newPartnerName');
+  const name = await screen.findByLabelText('expenseApproval.voucher.labelPartner');
+  expect(screen.queryByLabelText('expenseApproval.voucher.newPartnerName')).toBeNull();
   fireEvent.change(name, { target: { value: 'example pvt ltd' } });
   fireEvent.blur(name);
   expect(showWarningPopup).toHaveBeenCalledTimes(1);

@@ -377,6 +377,21 @@ const RegularInvoice: React.FC = () => {
   }, [invoiceNumber, nextInvoiceNumber]);
 
   const gstMode = getDomesticGstMode(issuerGst, formData.customer_gst);
+  const itemTaxLabel = gstMode === 'intra' ? 'CGST / SGST (%)' : 'CGST / SGST / IGST (%)';
+  const enteredItems = formData.items.filter(item => item.item_name?.trim() || Number(item.unit_price) > 0);
+  const canEnterItemGst = enteredItems.length >= 2;
+  const soleItem = enteredItems.length === 1 ? enteredItems[0] : undefined;
+
+  useEffect(() => {
+    if (formData.taxMode !== 'item' || canEnterItemGst) return;
+    setFormData(prev => ({
+      ...prev,
+      taxMode: 'overall',
+      overallCgstRate: soleItem?.cgstRate ?? prev.overallCgstRate,
+      overallIgstRate: soleItem?.igstRate ?? prev.overallIgstRate,
+    }));
+  }, [canEnterItemGst, formData.taxMode, soleItem]);
+
   const resolveTaxRates = useCallback((item: InvoiceItem) => {
     const localRate = gstMode === 'intra'
       ? (formData.taxMode === 'overall' ? formData.overallCgstRate : item.cgstRate ?? 0)
@@ -2675,10 +2690,15 @@ const RegularInvoice: React.FC = () => {
                 </Grid>
               )}
               <Grid size={{ xs: 12, md: 8 }}>
-                <Card variant="outlined" sx={{
+                <Card id="regular-invoice-bill-to" variant="outlined" sx={{
                   bgcolor: 'white',
-                  border: '1.5px solid #798CA5',
-                  '&:hover': { borderColor: '#798CA5' },
+                  border: '1.5px solid #000',
+                  '&:hover': { borderColor: '#000' },
+                  '&#regular-invoice-bill-to .MuiOutlinedInput-root:not(.Mui-error):not(.Mui-disabled)': {
+                    '& .MuiOutlinedInput-notchedOutline': { borderColor: '#CBD5E1' },
+                    '&:hover .MuiOutlinedInput-notchedOutline': { borderColor: '#94A3B8' },
+                    '&.Mui-focused .MuiOutlinedInput-notchedOutline': { borderColor: 'primary.main' },
+                  },
                 }}>
                   <CardContent>
                     <Typography variant="subtitle2" color="text.secondary" sx={{ mb: 1 }}>
@@ -2743,6 +2763,11 @@ const RegularInvoice: React.FC = () => {
                             <TextField
                               {...params}
                               label="Customer Company"
+                              sx={{
+                                '& .MuiOutlinedInput-root': { bgcolor: '#EFF6FF' },
+                                '& .MuiInputLabel-root:not(.Mui-error)': { color: 'primary.main', fontWeight: 600 },
+                                '& .MuiOutlinedInput-input': { fontWeight: 600 },
+                              }}
                               required
                               placeholder={tr('회사 선택 또는 입력', 'Select or type company')}
                               size="small"
@@ -2860,24 +2885,19 @@ const RegularInvoice: React.FC = () => {
               </Grid>
 
               <Grid size={{ xs: 12 }}>
-                <Box
-                  sx={{
-                    border: '1.5px solid #798CA5',
-                    borderRadius: 2,
-                    overflow: 'hidden',
-                    bgcolor: 'white'
-                  }}
-                >
-                  <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', px: 2, py: 1.5 }}>
-                    <Typography variant="subtitle2" sx={{ fontWeight: 700, letterSpacing: 0.3 }}>
+                <Box>
+                  <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 1, mb: 0.5 }}>
+                    <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
                       {tr('품목 내역', 'Itemized Costs')}
                     </Typography>
                     <FormControlLabel
-                      sx={{ ml: -0.5, mr: 0 }}
+                      sx={{ m: 0, '& .MuiFormControlLabel-label': { fontSize: '0.8125rem', fontWeight: 600 } }}
                       control={
                         <Checkbox
                           size="small"
+                          sx={{ py: 0 }}
                           checked={formData.taxMode === 'item'}
+                          disabled={!canEnterItemGst}
                           onChange={(_, checked) => setFormData(prev => ({
                             ...prev,
                             taxMode: checked ? 'item' : 'overall'
@@ -2888,28 +2908,30 @@ const RegularInvoice: React.FC = () => {
                     />
                   </Box>
 
-                  <Box sx={{ display: { xs: 'none', lg: 'flex' }, px: 2, py: 0.8, bgcolor: 'grey.50', borderTop: '1px solid', borderBottom: '1px solid', borderColor: 'grey.200' }}>
+                  <Box sx={{ display: { xs: 'none', lg: 'flex' }, px: 0.75, py: 0.55,
+                    bgcolor: '#EEF2F6', color: '#1E293B', borderTop: '2px solid #94A3B8',
+                    borderBottom: '1px solid #E2E8F0',
+                    '& .MuiTypography-caption': { fontWeight: 600, fontSize: '0.75rem', letterSpacing: '0.02em' } }}>
+                    <Typography variant="caption" sx={{ width: 40 }}>No.</Typography>
                     <Box sx={{ flex: 1.6, pr: 2, display: 'flex', gap: 1 }}>
-                      <Typography variant="caption" sx={{ fontWeight: 700, color: 'text.secondary', flex: 1 }}>Item Name</Typography>
-                      <Typography variant="caption" sx={{ fontWeight: 700, color: 'text.secondary', flex: 0.5 }}>HSN/SAC</Typography>
+                      <Typography variant="caption" sx={{ flex: 1 }}>Item Name</Typography>
+                      <Typography variant="caption" sx={{ flex: 0.5 }}>HSN/SAC</Typography>
                     </Box>
                     <Box sx={{ width: 110, pr: 2 }}>
-                      <Typography variant="caption" sx={{ fontWeight: 700, color: 'text.secondary' }}>QTY</Typography>
+                      <Typography variant="caption">QTY</Typography>
                     </Box>
                     <Box sx={{ width: 160, pr: 2 }}>
-                      <Typography variant="caption" sx={{ fontWeight: 700, color: 'text.secondary' }}>UNIT PRICE</Typography>
+                      <Typography variant="caption">UNIT PRICE</Typography>
                     </Box>
                     {formData.taxMode === 'item' && (
                       <Box sx={{ width: 240, pr: 2, textAlign: 'center' }}>
-                        <Typography variant="caption" sx={{ fontWeight: 700, color: 'text.secondary' }}>CGST / SGST / IGST (%)</Typography>
+                        <Typography variant="caption">{itemTaxLabel}</Typography>
                       </Box>
                     )}
                     <Box sx={{ width: 120, pr: 2, textAlign: 'right' }}>
-                      <Typography variant="caption" sx={{ fontWeight: 700, color: 'text.secondary' }}>AMOUNT</Typography>
+                      <Typography variant="caption">AMOUNT</Typography>
                     </Box>
-                    <Box sx={{ width: 40, textAlign: 'center' }}>
-                      <Typography variant="caption" sx={{ fontWeight: 700, color: 'text.secondary' }}>-</Typography>
-                    </Box>
+                    <Box sx={{ width: 40 }} />
                   </Box>
 
                   {formData.items.length > 0 ? (
@@ -2925,12 +2947,14 @@ const RegularInvoice: React.FC = () => {
                             '& > :first-of-type': { gridColumn: '1 / -1' },
                           },
                           alignItems: { xs: 'start', lg: 'center' },
-                          px: 2,
-                          py: 1,
-                          borderBottom: index === formData.items.length - 1 ? 'none' : '1px solid',
-                          borderColor: 'grey.200'
+                          px: 0.75,
+                          py: { xs: 1, lg: 0.35 },
+                          borderBottom: '1px solid #E2E8F0'
                         })}
                       >
+                        <Typography component="span" variant="body2" sx={{ display: { xs: 'none', lg: 'block' }, width: 40 }}>
+                          {index + 1}
+                        </Typography>
                         <Box sx={{ flex: 1.6, pr: 2, display: 'flex', gap: 1 }}>
                           <TextField
                             size="small"
@@ -3054,9 +3078,9 @@ const RegularInvoice: React.FC = () => {
                           />
                         </Box>
                         {formData.taxMode === 'item' && (
-                          <Box sx={{ width: 240, pr: 2, display: { xs: 'grid', lg: 'flex' }, gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 1, gridColumn: '1 / -1' }}>
+                          <Box sx={{ width: 240, pr: 2, display: { xs: 'grid', lg: 'flex' }, gridTemplateColumns: gstMode === 'intra' ? 'repeat(2, 1fr)' : 'repeat(3, 1fr)', gap: 1, gridColumn: '1 / -1' }}>
                             <Typography variant="caption" sx={{ gridColumn: '1 / -1', display: { xs: 'block', lg: 'none' } }}>
-                              CGST / SGST / IGST (%)
+                              {itemTaxLabel}
                             </Typography>
                             <FormControl size="small" fullWidth disabled={gstMode !== 'intra'} sx={itemInputSx}>
                               <Select
@@ -3084,24 +3108,26 @@ const RegularInvoice: React.FC = () => {
                               inputProps={{ 'aria-label': 'SGST (%)' }}
                               sx={itemInputSx}
                             />
-                            <FormControl size="small" fullWidth disabled={gstMode !== 'inter'} sx={itemInputSx}>
-                              <Select
-                                value={gstMode === 'inter' ? item.igstRate || 0 : 0}
-                                onChange={(e) => {
-                                  const rate = Number(e.target.value) || 0;
-                                  const updatedItems = [...formData.items];
-                                  updatedItems[index].igstRate = rate;
-                                  updatedItems[index] = updateItemTaxAmount(updatedItems[index]);
-                                  setFormData({ ...formData, items: updatedItems });
-                                }}
-                              >
-                                {allowedIgstRates.map((rate) => (
-                                  <MenuItem key={`igst-${rate}`} value={rate}>
-                                    {rate}
-                                  </MenuItem>
-                                ))}
-                              </Select>
-                            </FormControl>
+                            {gstMode !== 'intra' && (
+                              <FormControl size="small" fullWidth disabled={gstMode !== 'inter'} sx={itemInputSx}>
+                                <Select
+                                  value={gstMode === 'inter' ? item.igstRate || 0 : 0}
+                                  onChange={(e) => {
+                                    const rate = Number(e.target.value) || 0;
+                                    const updatedItems = [...formData.items];
+                                    updatedItems[index].igstRate = rate;
+                                    updatedItems[index] = updateItemTaxAmount(updatedItems[index]);
+                                    setFormData({ ...formData, items: updatedItems });
+                                  }}
+                                >
+                                  {allowedIgstRates.map((rate) => (
+                                    <MenuItem key={`igst-${rate}`} value={rate}>
+                                      {rate}
+                                    </MenuItem>
+                                  ))}
+                                </Select>
+                              </FormControl>
+                            )}
                           </Box>
                         )}
                         <Box sx={{ width: 120, pr: 2, textAlign: { xs: 'left', lg: 'right' } }}>
@@ -3109,7 +3135,7 @@ const RegularInvoice: React.FC = () => {
                             {tr('금액', 'Amount')}
                           </Typography>
                           <Typography variant="body2">
-                            {(item.total_price + item.tax_amount).toLocaleString()} {formData.currency}
+                            {formatGstSummaryAmount(item.total_price)} {formData.currency}
                           </Typography>
                         </Box>
                         <Box sx={{ width: 40, textAlign: { xs: 'right', lg: 'center' } }}>
@@ -3146,7 +3172,7 @@ const RegularInvoice: React.FC = () => {
                 </Box>
               </Grid>
 
-              <Grid size={{ xs: 12, sm: 9, md: 6, lg: 4 }} sx={{ ml: 'auto' }}>
+              <Grid size={{ xs: 12, sm: 9, md: 6, lg: 4 }} sx={{ ml: 'auto', mt: { md: '-50px' } }}>
                 <Card variant="outlined" sx={{ bgcolor: 'background.paper', borderColor: 'divider', minWidth: 0 }}>
                   <CardContent sx={{ p: 1.5, '&:last-child': { pb: 1.5 } }}>
                     <Typography variant="subtitle2" fontWeight={700} sx={{ mb: 0.75 }}>
@@ -3159,9 +3185,16 @@ const RegularInvoice: React.FC = () => {
                           ? tr('같은 주 거래 · CGST + SGST', 'Same state · CGST + SGST')
                           : tr('발행 회사와 고객의 GSTIN을 확인해 주세요.', 'Enter both GSTINs to enable tax rates.')}
                     </Typography>
-                    <Stack direction="row" justifyContent="space-between" gap={1} sx={{ bgcolor: 'action.hover', borderRadius: 1, px: 1, py: 0.5 }}>
-                      <Typography variant="body2" fontWeight={600}>{tr('공급가액 (A)', 'Subtotal (A)')}</Typography>
-                      <Typography variant="body2" fontWeight={600}>{formatGstSummaryAmount(itemsSubtotal)}</Typography>
+                    <Stack
+                      direction="row" justifyContent="space-between" alignItems="baseline" gap={1}
+                      sx={{ bgcolor: '#EEF2F6', color: '#1E293B', borderRadius: '6px', px: 1, py: 1.1 }}
+                    >
+                      <Typography variant="body2" fontWeight={600} sx={{ fontSize: '0.8125rem' }}>
+                        {tr('공급가액 (A)', 'Subtotal (A)')}
+                      </Typography>
+                      <Typography variant="body2" fontWeight={600} sx={{ fontVariantNumeric: 'tabular-nums', letterSpacing: '-0.02em' }}>
+                        {formatGstSummaryAmount(itemsSubtotal)}
+                      </Typography>
                     </Stack>
 
                     <Box
@@ -3187,7 +3220,9 @@ const RegularInvoice: React.FC = () => {
                         { key: 'igst', field: 'overallIgstRate', label: 'IGST (B)', options: allowedIgstRates },
                         { key: 'cgst', field: 'overallCgstRate', label: 'CGST (C)', options: allowedGstRates },
                         { key: 'sgst', field: 'overallCgstRate', label: 'SGST (D)', options: allowedGstRates },
-                      ] as const).map(({ key, field, label, options }) => (
+                      ] as const)
+                        .filter(({ key }) => gstMode !== 'intra' || key !== 'igst')
+                        .map(({ key, field, label, options }) => (
                         <Box key={key}>
                           <Typography variant="body2">{label}</Typography>
                           {formData.taxMode === 'overall' ? (
@@ -3223,7 +3258,7 @@ const RegularInvoice: React.FC = () => {
                         color: 'error.dark', bgcolor: theme.palette.mode === 'light' ? '#fff1f0' : 'background.paper',
                       })}
                     >
-                      <Typography variant="body2" fontWeight={700}>{tr('최종 합계', 'Total')} (A+B+C+D)</Typography>
+                      <Typography variant="body2" fontWeight={700}>{tr('최종 합계', 'Total')} {gstMode === 'intra' ? '(A+C+D)' : '(A+B+C+D)'}</Typography>
                       <Typography variant="body2" fontWeight={700} textAlign="right">
                         {formatGstSummaryAmount(itemsGrandTotal)} {formData.currency}
                       </Typography>

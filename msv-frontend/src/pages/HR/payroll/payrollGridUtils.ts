@@ -6,6 +6,7 @@ import {
 } from './payrollColumnFormula';
 import {
   loadPayrollColumnPrefs,
+  isPayrollDeductionColumn,
   type PayrollColumnPrefs,
   type PayrollCustomColumn,
 } from './payrollColumnPrefs';
@@ -750,6 +751,11 @@ export function applySalaryRatiosToRow(
   );
 }
 
+export function sumPayrollCustomAmounts(amounts: Record<string, number> | undefined, deduction = false): number {
+  return Object.entries(amounts ?? {}).reduce((total, [id, value]) =>
+    total + (isPayrollDeductionColumn(id) === deduction ? Math.max(0, num(value)) : 0), 0);
+}
+
 function isCountFormulaColumn(col: PayrollCustomColumn): boolean {
   return col.inputMode === 'count' && Boolean(String(col.formula || '').trim());
 }
@@ -774,7 +780,6 @@ export function resolveCustomAllowanceAmounts(
 
   const custom_allowance_inputs: Record<string, number> = {};
   const custom_allowances: Record<string, number> = {};
-  let customSum = 0;
 
   for (const col of customColumns) {
     if (isCountFormulaColumn(col)) {
@@ -782,7 +787,6 @@ export function resolveCustomAllowanceAmounts(
       custom_allowance_inputs[col.id] = inputN;
       const amount = evaluatePayrollColumnFormula(col.formula, inputN);
       custom_allowances[col.id] = amount;
-      customSum += amount;
     }
   }
 
@@ -790,14 +794,12 @@ export function resolveCustomAllowanceAmounts(
     if (isCountFormulaColumn(col)) continue;
     const amount = Math.max(0, num(rawAmounts[col.id]));
     custom_allowances[col.id] = amount;
-    customSum += amount;
   }
 
   for (const [key, val] of Object.entries(rawAmounts)) {
     if (Object.prototype.hasOwnProperty.call(custom_allowances, key)) continue;
     const amount = Math.max(0, num(val));
     custom_allowances[key] = amount;
-    customSum += amount;
   }
 
   for (const [key, val] of Object.entries(rawInputs)) {
@@ -805,7 +807,7 @@ export function resolveCustomAllowanceAmounts(
     custom_allowance_inputs[key] = Math.max(0, num(val));
   }
 
-  return { custom_allowances, custom_allowance_inputs, customSum };
+  return { custom_allowances, custom_allowance_inputs, customSum: sumPayrollCustomAmounts(custom_allowances) };
 }
 
 export function recalculatePayrollRow(
@@ -949,7 +951,8 @@ export function recalculatePayrollRow(
         })
       : 0;
   const other = Math.max(0, num(row.deduct_this_month));
-  const net_salary_payable = roundInr(sum_total - num(pfEmployeeStr) - esicE - tds - pt - other);
+  const net_salary_payable = roundInr(sum_total - num(pfEmployeeStr) - esicE - tds - pt - other -
+    sumPayrollCustomAmounts(customAllowances, true));
 
   return {
     ...row,
@@ -1237,7 +1240,7 @@ export function payrollRecordToGridRow(
     }
   }
 
-  const advance = num(p.deductions);
+  const advance = Math.max(0, num(p.deductions) - sumPayrollCustomAmounts(custom_allowances, true));
   const salaryBasis = String(ex(x, 'employment_salary_basis') || '').trim();
   const isFixedRestRow = salaryBasis === 'fixed_rest_monthly';
   const fixedRestFromExtra = Math.floor(num(ex(x, 'fixed_rest_days')));
@@ -1274,6 +1277,7 @@ export function payrollRecordToGridRow(
     bank_account: ex(x, 'bank_account'),
     ifsc: ex(x, 'ifsc'),
     bank_name: toProperCaseInput(ex(x, 'bank_name')),
+    residence_state: String(emp.residence_state ?? ''),
     employee_email: str(emp.email),
     department: toProperCaseInput(ex(x, 'department') || str(emp.department)),
     employee_name: toProperCaseInput(ex(x, 'employee_name') || str(emp.username)),
@@ -1425,12 +1429,12 @@ export function gridRowToPayload(
       num(recalculated.house_rent_allowance) +
       num(recalculated.other_allowance) +
       Object.values(recalculated.constant_parts || {}).reduce((s, v) => s + num(v), 0) +
-      Object.values(recalculated.custom_allowances || {}).reduce((s, v) => s + num(v), 0) +
+      sumPayrollCustomAmounts(recalculated.custom_allowances) +
       num(recalculated.transport_allowance),
     gross_salary: num(recalculated.sum_total),
     net_salary: num(recalculated.net_salary_payable),
     tax_amount: num(recalculated.tds),
-    deductions: num(recalculated.deduct_this_month),
+    deductions: num(recalculated.deduct_this_month) + sumPayrollCustomAmounts(recalculated.custom_allowances, true),
     extra_fields
   };
 }

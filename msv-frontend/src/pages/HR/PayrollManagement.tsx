@@ -68,6 +68,7 @@ import { loadPayrollSalaryRatios } from './payroll/payrollSalaryRatios';
 import { loadPayrollOtRateFormula } from './payroll/payrollOtRateFormula';
 import {
   countEligiblePayrollBankRows,
+  countMissingHanaResidenceStates,
   exportPayrollBankBulkTransfer,
   readIciciBulkSaved,
   writeIciciBulkSaved,
@@ -878,10 +879,10 @@ const PayrollManagement: React.FC<PayrollManagementProps> = ({ payslipSendOnly =
   const openBankBulkDialog = useCallback(() => {
     const saved = readIciciBulkSaved(effectiveCompanyId);
     setBankBulkCorporateId(saved.corporateId);
-    setBankBulkDebitAccount(saved.accountNo || companyDebitAccount);
+    setBankBulkDebitAccount(bankBulkBankId === 'hana' ? '' : saved.accountNo || companyDebitAccount);
     setBankBulkFormError('');
     setBankBulkDialogOpen(true);
-  }, [companyDebitAccount, effectiveCompanyId]);
+  }, [bankBulkBankId, companyDebitAccount, effectiveCompanyId]);
 
   const handleExportBankBulk = useCallback(() => {
     if (menuFlags.menusLoading || !menuFlags.canRead || !gridRows.length) return;
@@ -891,6 +892,17 @@ const PayrollManagement: React.FC<PayrollManagementProps> = ({ payslipSendOnly =
       setBankBulkFormError('');
       try {
         const bankLabel = t(`payrollManagement.bankBulk.banks.${bankBulkBankId}`);
+        if (bankBulkBankId === 'hana') {
+          if (!/^\d+$/.test(bankBulkDebitAccount.replace(/\s/g, ''))) {
+            setBankBulkFormError(t('payrollManagement.bankBulk.hanaAccountRequired'));
+            return;
+          }
+          const count = countMissingHanaResidenceStates(gridRows);
+          if (count) {
+            setBankBulkFormError(t('payrollManagement.bankBulk.hanaResidenceStateRequired', { count }));
+            return;
+          }
+        }
         if (bankBulkBankId === 'icici') {
           const corporateId = bankBulkCorporateId.trim();
           const accountNo = bankBulkDebitAccount.replace(/\D/g, '');
@@ -1852,6 +1864,10 @@ const PayrollManagement: React.FC<PayrollManagementProps> = ({ payslipSendOnly =
               value={bankBulkBankId}
               onChange={(e) => {
                 setBankBulkFormError('');
+                if (e.target.value === 'hana') setBankBulkDebitAccount('');
+                else if (bankBulkBankId === 'hana') {
+                  setBankBulkDebitAccount(readIciciBulkSaved(effectiveCompanyId).accountNo || companyDebitAccount);
+                }
                 setBankBulkBankId(e.target.value as PayrollBulkBankId);
               }}
               disabled={bankBulkExporting}
@@ -1885,6 +1901,7 @@ const PayrollManagement: React.FC<PayrollManagementProps> = ({ payslipSendOnly =
             <TextField
               fullWidth
               size="small"
+              required={bankBulkBankId === 'hana'}
               label={
                 bankBulkBankId === 'icici'
                   ? t('payrollManagement.bankBulk.accountNoLabel')
@@ -1905,7 +1922,9 @@ const PayrollManagement: React.FC<PayrollManagementProps> = ({ payslipSendOnly =
               helperText={
                 bankBulkBankId === 'icici'
                   ? t('payrollManagement.bankBulk.accountNoHelper')
-                  : t('payrollManagement.bankBulk.debitAccountHelper')
+                  : t(bankBulkBankId === 'hana'
+                      ? 'payrollManagement.bankBulk.hanaAccountRequired'
+                      : 'payrollManagement.bankBulk.debitAccountHelper')
               }
               disabled={bankBulkExporting}
               InputLabelProps={{ shrink: true }}

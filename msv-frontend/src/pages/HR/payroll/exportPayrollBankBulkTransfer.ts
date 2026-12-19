@@ -5,6 +5,8 @@ export type BankBulkSourceRow = {
   employee_name: string;
   emp_id: string;
   bank_account: string;
+  bank_name?: string;
+  residence_state?: string;
   ifsc: string;
   employee_email?: string;
   net_salary_payable: number;
@@ -384,6 +386,38 @@ export function countEligiblePayrollBankRows(rows: BankBulkSourceRow[]): number 
   return eligibleRows(rows).length;
 }
 
+export function countMissingHanaResidenceStates(rows: BankBulkSourceRow[]): number {
+  return eligibleRows(rows).filter(row => !row.residence_state?.trim()).length;
+}
+
+export function addHanaPayrollSheet(workbook: ExcelJS.Workbook, rows: BankBulkSourceRow[], debitAccount: string) {
+  const account = debitAccount.replace(/\s/g, '');
+  if (!/^\d+$/.test(account)) throw new Error('Hana sender account is required');
+  if (countMissingHanaResidenceStates(rows)) throw new Error('Hana recipient residence state is required');
+  const sheet = workbook.addWorksheet('Bulk Transfer');
+  sheet.addRow([]);
+  sheet.mergeCells('A2:V2');
+  sheet.getCell('A2').value = '[ 대량 송금 ]';
+  const header = sheet.addRow([
+    '보내는분 계좌', '보내는분 계좌통화', '송금통화', '송금금액', '받는분 국가코드',
+    '받는분 은행코드', '받는분 은행명', '받는분 은행주소1', '받는분 은행주소2', '받는분 은행주소3',
+    '받는분 계좌', '받는분 예금주명', '입금사유', '수수료 부담', '받는분 주소1', '받는분 주소2',
+    '받는분 주소3', '추가정보1', '추가정보2', '추가정보3', '추가정보4', '수취인계좌예금종류코드',
+  ]);
+  styleHeader(header);
+  header.eachCell(cell => { cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFFF00' } }; });
+  for (const row of rows) {
+    const state = row.residence_state?.trim() ?? '';
+    const transfer = sheet.addRow([
+      account, 'INR', 'INR', Math.round(Number(row.net_salary_payable) * 100) / 100, 'IN',
+      ifscOf(row), cleanText(row.bank_name), state, '', '',
+      String(row.bank_account).replace(/\s/g, ''), cleanText(row.employee_name), '', '', state,
+      '', '', '', '', '', '', '10',
+    ]);
+    transfer.getCell(4).numFmt = '#,##0.00';
+  }
+}
+
 /**
  * 급여 확정 후 은행 포털 대량 업로드용 엑셀 생성.
  * 직원 전원을 선택 은행 포맷으로 내보냅니다(출금 은행 = 선택 은행).
@@ -397,6 +431,7 @@ export async function exportPayrollBankBulkTransfer(
   const debit = cleanText(options.debitAccount, 34);
   const period = String(options.payrollPeriod || '').trim();
   const purpose = cleanText(options.purpose || 'Salary', 20) || 'Salary';
+  const hanaPayroll = options.bankId === 'hana' && purpose !== 'Bonus';
 
   if (options.bankId === 'icici') {
     const content = buildIciciTxt(eligible, { ...options, debitAccount: debit, payrollPeriod: period });
@@ -405,8 +440,8 @@ export async function exportPayrollBankBulkTransfer(
     return { exported: eligible.length, skipped };
   }
 
-  let headers: string[];
-  let data: Array<Array<string | number>>;
+  let headers: string[] = [];
+  let data: Array<Array<string | number>> = [];
   switch (options.bankId) {
     case 'kotak':
       ({ headers, data } = buildKotakRows(eligible, debit, period, purpose));
@@ -416,7 +451,7 @@ export async function exportPayrollBankBulkTransfer(
       break;
     case 'hana':
     default:
-      ({ headers, data } = buildHanaRows(eligible, debit, period, purpose));
+      if (!hanaPayroll) ({ headers, data } = buildHanaRows(eligible, debit, period, purpose));
       break;
   }
 
@@ -425,7 +460,8 @@ export async function exportPayrollBankBulkTransfer(
     import('../../../utils/excelExportStyle'),
   ]);
   const workbook = new ExcelWorkbook.Workbook();
-  addSheet(workbook, 'Bulk Transfer', headers, data);
+  if (hanaPayroll) addHanaPayrollSheet(workbook, eligible, String(options.debitAccount ?? ''));
+  else addSheet(workbook, 'Bulk Transfer', headers, data);
 
   const bankSlug = options.bankId;
   const periodSlug = period.replace(/[^\d-]/g, '') || 'payroll';

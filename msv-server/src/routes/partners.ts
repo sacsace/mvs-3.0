@@ -73,10 +73,15 @@ const partnerGstInclude = {
   where: { is_active: true },
   required: false,
   separate: true,
-  attributes: ['id', 'gst_number'],
+  attributes: ['id', 'gst_number', 'address'],
 } as const;
 
 /** GST JOIN으로 같은 파트너가 여러 행이 되어도 id 기준으로 한 건만 반환 */
+const gstAddressesFromRows = (rows: any[] = []) => Object.fromEntries(
+  rows.filter(row => row?.gst_number && row.address != null)
+    .map(row => [row.gst_number.trim().toUpperCase(), row.address])
+);
+
 const serializePartners = (partners: any[]) => {
   const byId = new Map<number, any>();
   for (const partner of partners) {
@@ -87,9 +92,10 @@ const serializePartners = (partners: any[]) => {
       .filter(Boolean);
     const existing = byId.get(id);
     if (!existing) {
-      byId.set(id, { ...partnerData, gstNumbers: Array.from(new Set(gstNumbers)) });
+      byId.set(id, { ...partnerData, gstAddresses: gstAddressesFromRows(partnerData.gstNumbers), gstNumbers: Array.from(new Set(gstNumbers)) });
       continue;
     }
+    Object.assign(existing.gstAddresses, gstAddressesFromRows(partnerData.gstNumbers));
     existing.gstNumbers = Array.from(new Set([...(existing.gstNumbers || []), ...gstNumbers]));
   }
   return Array.from(byId.values());
@@ -355,6 +361,7 @@ router.post('/merge', authenticateToken, async (req: Request, res: Response) => 
     });
     const data = merged?.toJSON ? merged.toJSON() : merged;
     if (data) {
+      data.gstAddresses = gstAddressesFromRows(data.gstNumbers);
       data.gstNumbers = data.gstNumbers?.map((gst: any) => gst.gst_number || gst) || [];
     }
 
@@ -414,6 +421,7 @@ router.get('/:id', authenticateToken, async (req: Request, res: Response) => {
     }
 
     const partnerData = partner.toJSON();
+    partnerData.gstAddresses = gstAddressesFromRows(partnerData.gstNumbers);
     partnerData.gstNumbers = partnerData.gstNumbers?.map((gst: any) => gst.gst_number) || [];
 
     res.json({
@@ -522,6 +530,7 @@ router.post(
     for (const gstNumber of validGstNumbers) {
       await (PartnerGstNumber as any).create({
         partner_id: partner.id,
+        address: partnerFormData.gstAddresses?.[gstNumber.trim().toUpperCase()],
         gst_number: gstNumber.trim()
       });
     }
@@ -531,13 +540,14 @@ router.post(
       include: [{
         model: PartnerGstNumber,
         as: 'gstNumbers',
-        attributes: ['id', 'gst_number'],
+        attributes: ['id', 'gst_number', 'address'],
         where: { is_active: true },
         required: false,
       }]
     });
 
     const responseData = createdPartner.toJSON();
+    responseData.gstAddresses = gstAddressesFromRows(responseData.gstNumbers);
     responseData.gstNumbers = responseData.gstNumbers?.map((gst: any) => gst.gst_number) || [];
 
     await invalidatePartnersCache();
@@ -642,12 +652,14 @@ router.put(
         );
         for (const gstNumber of validGstNumbers) {
           const existing = existingByNumber.get(gstNumber);
+          const address = partnerData.gstAddresses?.[gstNumber];
           if (existing) {
-            await existing.update({ is_active: true }, { transaction });
+            await existing.update({ is_active: true, address }, { transaction });
           } else {
             await (PartnerGstNumber as any).create({
               partner_id: id,
               gst_number: gstNumber,
+              address,
               is_active: true,
             }, { transaction });
           }
@@ -710,13 +722,14 @@ router.put(
       include: [{
         model: PartnerGstNumber,
         as: 'gstNumbers',
-        attributes: ['id', 'gst_number'],
+        attributes: ['id', 'gst_number', 'address'],
         where: { is_active: true },
         required: false,
       }]
     });
 
     const partnerDataResult = updatedPartner.toJSON();
+    partnerDataResult.gstAddresses = gstAddressesFromRows(partnerDataResult.gstNumbers);
     partnerDataResult.gstNumbers = partnerDataResult.gstNumbers?.map((gst: any) => gst.gst_number) || [];
 
     await invalidatePartnersCache();

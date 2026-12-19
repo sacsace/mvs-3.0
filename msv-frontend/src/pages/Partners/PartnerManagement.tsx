@@ -297,6 +297,7 @@ interface Partner {
   businessNumber: string;
   panNumber?: string;
   gstNumbers: string[];
+  addresses?: string[];
   representative: string;
   businessType: 'partner' | 'customer' | 'customer_partner' | 'other' | 'room_guest';
   industry: string;
@@ -414,7 +415,10 @@ const PartnerManagement: React.FC = () => {
       id: p.id,
       companyName: p.company_name,
       businessNumber: p.business_number,
-      panNumber: p.pan_number || '',
+      addresses: (p.gstNumbers || p.gst_numbers || []).map((gst: string, index: number) =>
+        p.gstAddresses?.[gst.trim().toUpperCase()] ?? (index === 0 ? p.address || '' : '')
+      ),
+      panNumber: p.pan_number?.trim() || p.panNumber?.trim() || '',
       gstNumbers: p.gstNumbers || (Array.isArray(p.gst_numbers) ? p.gst_numbers : []),
       representative: p.representative || '',
       businessType: p.business_type,
@@ -437,6 +441,7 @@ const PartnerManagement: React.FC = () => {
     // id 중복 제거 후, 동일 회사명(정규화)은 하나만 유지
     const byId = new Map<number, Partner>();
     for (const row of mapped) {
+      if (!row.panNumber) row.panNumber = resolvePanFromGstList(row.gstNumbers);
       if (!byId.has(row.id)) byId.set(row.id, row);
     }
     const byName = new Map<string, Partner>();
@@ -650,6 +655,7 @@ const PartnerManagement: React.FC = () => {
       representative: partner.representative,
       businessType: partner.businessType,
       industry: partner.industry,
+      addresses: partner.addresses,
       address: partner.address,
       phone: partner.phone,
       email: partner.email,
@@ -723,6 +729,9 @@ const PartnerManagement: React.FC = () => {
       ...formData,
       companyName: normalizePartnerCompanyName(formData.companyName),
       businessNumber: String(formData.businessNumber || '').trim(),
+      gstAddresses: Object.fromEntries(formData.gstNumbers.map((gst, index) => [
+        gst.trim().toUpperCase(), formData.addresses?.[index] ?? (index === 0 ? formData.address : '')
+      ]).filter(([gst]) => gst)),
       gstNumbers: validGstNumbers.length > 0 ? validGstNumbers : [''],
     };
 
@@ -798,7 +807,8 @@ const PartnerManagement: React.FC = () => {
       return;
     }
     const newGstNumbers = formData.gstNumbers.filter((_, i) => i !== index);
-    setFormData({ ...formData, gstNumbers: newGstNumbers });
+    const addresses = formData.gstNumbers.map((_, i) => formData.addresses?.[i] ?? (i === 0 ? formData.address : '')).filter((_, i) => i !== index);
+    setFormData({ ...formData, gstNumbers: newGstNumbers, addresses, address: addresses[0] || '' });
   };
 
   const handleDelete = (id: number) => {
@@ -1929,16 +1939,6 @@ const PartnerManagement: React.FC = () => {
                       disabled={dialogMode === 'view'}
                     />
                   </Box>
-                  <TextField
-                    fullWidth
-                    size="small"
-                    label={t('partnerManagement.panNumber')}
-                    {...PARTNER_FORM_OUTLINED}
-                    value={formData.panNumber || ''}
-                    onChange={(e) => setFormData({ ...formData, panNumber: e.target.value })}
-                    placeholder={t('partnerManagement.placeholderPan')}
-                    disabled={dialogMode === 'view'}
-                  />
                   <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
                     <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
                       <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 600 }}>
@@ -1984,6 +1984,16 @@ const PartnerManagement: React.FC = () => {
                       </Box>
                     ))}
                   </Box>
+                  <TextField
+                    fullWidth
+                    size="small"
+                    label={t('partnerManagement.panNumber')}
+                    {...PARTNER_FORM_OUTLINED}
+                    value={formData.panNumber || ''}
+                    onChange={(e) => setFormData({ ...formData, panNumber: e.target.value })}
+                    placeholder={t('partnerManagement.placeholderPan')}
+                    disabled={dialogMode === 'view'}
+                  />
                   <Box sx={{ display: 'flex', gap: 1.5, flexDirection: { xs: 'column', sm: 'row' } }}>
                     <TextField
                       fullWidth
@@ -2045,16 +2055,27 @@ const PartnerManagement: React.FC = () => {
               </AccordionSummary>
               <AccordionDetails>
                 <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1.5 }}>
-                  <TextField
-                    fullWidth
-                    size="small"
-                    label={t('partnerManagement.address')}
-                    {...PARTNER_FORM_OUTLINED}
-                    value={formData.address}
-                    onChange={(e) => setFormData({ ...formData, address: e.target.value })}
-                    placeholder={t('partnerManagement.placeholderAddress')}
-                    disabled={dialogMode === 'view'}
-                  />
+                  {formData.gstNumbers.map((gst, index) => (
+                    <TextField
+                      key={index}
+                      fullWidth
+                      size="small"
+                      label={[t('partnerManagement.address'), gst || (formData.gstNumbers.length > 1 ? index + 1 : '')].filter(Boolean).join(' / ')}
+                      {...PARTNER_FORM_OUTLINED}
+                      value={formData.addresses?.[index] ?? (index === 0 ? formData.address : '')}
+                      onChange={(event) => {
+                        const value = event.target.value;
+                        setFormData(prev => {
+                          const addresses = prev.gstNumbers.map((_, i) =>
+                            i === index ? value : prev.addresses?.[i] ?? (i === 0 ? prev.address : '')
+                          );
+                          return { ...prev, addresses, address: addresses[0] || '' };
+                        });
+                      }}
+                      placeholder={t('partnerManagement.placeholderAddress')}
+                      disabled={dialogMode === 'view'}
+                    />
+                  ))}
                   <Box sx={{ display: 'flex', gap: 1.5, flexDirection: { xs: 'column', sm: 'row' } }}>
                     <TextField
                       fullWidth

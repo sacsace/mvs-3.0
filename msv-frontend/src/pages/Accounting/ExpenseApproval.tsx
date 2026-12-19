@@ -65,6 +65,7 @@ import {
   mvsFilterFieldHeightSx,
   mvsTableHeadHighlightSx,
   mvsTableBodyRowSx } from '../../theme/mvsLayout';
+import { getMvsDialogPaperSx } from '../../components/Common/mvsDialogShell';
 import { alpha } from '@mui/material/styles';
 import {
   Add as AddIcon,
@@ -111,7 +112,7 @@ import {
 } from '../../utils/expenseApprovalPdf';
 import { buildDocumentDownloadFilename } from '../../utils/pdf';
 import { normalizePartnerCompanyName } from '../../utils/partnerCompanyName';
-import { formatEnglishSentenceLabel } from '../../utils/textCase';
+import { formatEnglishProseCase, formatEnglishSentenceLabel } from '../../utils/textCase';
 import { uppercaseTaxIdentifiers } from '../../utils/taxIdentifiers';
 import {
   formatBankAccountDisplay,
@@ -2722,6 +2723,7 @@ const ExpenseApproval: React.FC = () => {
   // undefined: 기본 회사 확인 중, 빈 문자열: 사용자가 선택할 수 있는 전체 회사.
   const [companyFilterId, setCompanyFilterId] = useState<number | ''>();
   const expenseScope = canViewAllCompanies ? companyFilterId : user?.company_id ?? '';
+  const showCompanyNameInList = canViewAllCompanies && companyFilterId === '';
   const [loadedExpenseScope, setLoadedExpenseScope] = useState<number | ''>();
   const hasCurrentExpenseList = expenseScope !== undefined && loadedExpenseScope === expenseScope && menuFlags.canRead && !menuFlags.menusLoading;
   const scopedExpenses = useMemo(() => hasCurrentExpenseList ? expenses : [], [hasCurrentExpenseList, expenses]);
@@ -2780,6 +2782,8 @@ const ExpenseApproval: React.FC = () => {
   const [partnerLoadError, setPartnerLoadError] = useState(false);
   const [partnerInputValue, setPartnerInputValue] = useState('');
   const [voucherData, setVoucherData] = useState({
+    pettyCashPlannedExpenseAmount: 0,
+    advanceRecipientId: '',
     salaryAdvanceMonthly: '',
     formType: 'general' as ExpenseFormType,
     department: '',
@@ -2838,9 +2842,11 @@ const ExpenseApproval: React.FC = () => {
     Awaited<ReturnType<typeof accountingService.getPettyCashSpendingReport>> | null
   >(null);
   const [spendingReportFailed, setSpendingReportFailed] = useState(false);
+  const isOtherPettyCashRecipient = voucherData.formType === 'petty_cash' &&
+    Boolean(voucherData.advanceRecipientId) && !isSameUserId(voucherData.advanceRecipientId, user?.id);
   const showSpendingReportPreview = (viewMode === 'create' || viewMode === 'edit') &&
     voucherData.formType === 'petty_cash' && !selectedExpense?.itemMeta?.pettyCashExpenseId &&
-    !selectedExpense?.itemMeta?.pettyCashSpendingReport;
+    !selectedExpense?.itemMeta?.pettyCashSpendingReport && !isOtherPettyCashRecipient;
   useEffect(() => {
     setSpendingReportPreview(null);
     setSpendingReportFailed(false);
@@ -2884,6 +2890,7 @@ const ExpenseApproval: React.FC = () => {
   const [uploadingReceipts, setUploadingReceipts] = useState(false);
   const receiptUploadInFlight = useRef(false);
   const [deleteTargetId, setDeleteTargetId] = useState<number | null>(null);
+  const [revisionReasonExpense, setRevisionReasonExpense] = useState<ExpenseApprovalItem | null>(null);
   const [reasonDialogOpen, setReasonDialogOpen] = useState(false);
   const [reasonDialogType, setReasonDialogType] = useState<
     'payment-approve' | 'payment-reject' | 'expense-reject' | 'expense-revision-reject' | 'expense-edit'
@@ -3032,6 +3039,7 @@ const ExpenseApproval: React.FC = () => {
     () => companyGstState || gstStateCode(companyGstNumber),
     [companyGstState, companyGstNumber]
   );
+  const hasEnteredLineItem = lineItems.some(item => Boolean(item.description?.trim()) || item.unitPrice > 0);
   const canCompareGstStates = Boolean(partnerGstStateCode && effectiveCompanyGstState);
   const isIntraStateGst =
     canCompareGstStates && partnerGstStateCode === effectiveCompanyGstState;
@@ -3122,6 +3130,7 @@ const ExpenseApproval: React.FC = () => {
   const shortfallVoucher = viewMode === 'edit' && selectedExpense?.itemMeta?.pettyCashExpenseId ? selectedExpense : null;
   const totalAmount = useMemo(() => {
     if (shortfallVoucher) return shortfallVoucher.totalAmount;
+    if (voucherData.formType === 'petty_cash' && voucherData.pettyCashPlannedExpenseAmount > 0) return subtotalAmount;
     if (voucherData.formType === 'tds') {
       return tdsAmount;
     }
@@ -3155,7 +3164,7 @@ const ExpenseApproval: React.FC = () => {
   ]);
 
   const autoDiscountAmount = useMemo(() => {
-    if (shortfallVoucher) return 0;
+    if (shortfallVoucher || (voucherData.formType === 'petty_cash' && voucherData.pettyCashPlannedExpenseAmount > 0)) return 0;
     if (isStatutoryTaxVoucherForm(voucherData.formType)) return 0;
     if (
       !hasVoucherGstRates(voucherData) &&
@@ -4286,7 +4295,7 @@ const ExpenseApproval: React.FC = () => {
   }, [qrUrl, t]);
 
   const getExpenseRemainingAmount = useCallback((expense: ExpenseApprovalItem) => {
-    if (expense.itemMeta?.pettyCashExpenseId) {
+    if (expense.itemMeta?.pettyCashExpenseId || Number(expense.itemMeta?.pettyCashPlannedExpenseAmount) > 0) {
       return Math.max(0, roundDecimal2(Number(expense.totalAmount) - Number(expense.paidAmount || 0)));
     }
     const total = floorMoney(Number(expense.totalAmount || 0));
@@ -4322,7 +4331,8 @@ const ExpenseApproval: React.FC = () => {
   const resolveDisplayStatus = useCallback(
     (expense: ExpenseApprovalItem): ExpenseApprovalItem['status'] | string => {
       if (expenseIsAwaitingTaxInvoice(expense)) return 'awaiting_tax';
-      const total = floorMoney(Number(expense.totalAmount || 0));
+      const total = Number(expense.itemMeta?.pettyCashPlannedExpenseAmount) > 0
+        ? Number(expense.totalAmount || 0) : floorMoney(Number(expense.totalAmount || 0));
       const remaining = getExpenseRemainingAmount(expense);
       const paymentPaid = String(expense.paymentRequestStatus || '').toLowerCase() === 'paid';
       const fullyRemitted =
@@ -4417,6 +4427,14 @@ const ExpenseApproval: React.FC = () => {
     );
     setSelectedExpense((prev) => (prev && prev.id === expenseId ? { ...prev, ...patch, hasUnreadComments: false } : prev));
   }, []);
+
+  const handleExpenseListClick = (expense: ExpenseApprovalItem) => {
+    if (isRevisionRejectedExpense(expense)) {
+      setRevisionReasonExpense(expense);
+      return;
+    }
+    handleViewExpense(expense);
+  };
 
   const handleViewExpense = (expense: ExpenseApprovalItem) => {
     // 초안·수정 반려는 상세 대신 바로 수정 화면으로
@@ -4561,6 +4579,8 @@ const ExpenseApproval: React.FC = () => {
     setCurrentAttachments(expense.attachments || []);
     setCcUserIds(Array.isArray(expense.ccUserIds) ? [...expense.ccUserIds] : []);
     setVoucherData({
+      pettyCashPlannedExpenseAmount: Number(meta.pettyCashPlannedExpenseAmount) || 0,
+      advanceRecipientId: String(meta.advanceRecipientId ?? ''),
       salaryAdvanceMonthly: String(meta.salaryAdvanceMonthly ?? ''),
       formType: resolveExpenseFormType(meta),
       department: meta.department || linkedPartner?.company_name || '',
@@ -4621,6 +4641,7 @@ const ExpenseApproval: React.FC = () => {
         : normalizeExpenseInvoiceType(meta.invoiceMode || meta.invoice_mode || 'tax')
     );
     setPartnerInputValue(
+      String(meta.newPartnerName || '').trim() ||
       String(meta.department || '').trim() ||
         linkedPartner?.company_name ||
         ''
@@ -4634,7 +4655,9 @@ const ExpenseApproval: React.FC = () => {
     setViewMode('edit');
   };
 
-  const handleCreateExpense = (createPettyCash = false) => {
+  const handleCreateExpense = (
+    createPettyCash = false, recipientId?: number, shortfall?: { plannedAmount: number; amount: number; description: string }
+  ) => {
     if (!createGuard.guard()) return;
     const loginCompanyId = Number(user?.company_id);
     // 전체 회사 선택 시에도 필터는 유지하고, 작성만 로그인 회사(effectiveCompanyId)로 진행
@@ -4660,11 +4683,18 @@ const ExpenseApproval: React.FC = () => {
     });
     const firstItem = createEmptyLineItem(createPettyCash ? 'petty_cash' : 'general');
     if (createPettyCash) firstItem.description = t('expenseApproval.pettyCash.defaultFundingDescription');
+    if (shortfall) {
+      firstItem.description = shortfall.description || firstItem.description;
+      firstItem.unitPrice = shortfall.amount;
+      firstItem.total = shortfall.amount;
+    }
     setLineItems([firstItem]);
     setCurrentAttachments([]);
     setCcUserIds([]);
     setPartnerInputValue('');
     setVoucherData({
+      pettyCashPlannedExpenseAmount: shortfall?.plannedAmount ?? 0,
+      advanceRecipientId: createPettyCash && recipientId ? String(recipientId) : '',
       salaryAdvanceMonthly: '',
       formType: createPettyCash ? 'petty_cash' : 'general',
       department: '',
@@ -4746,6 +4776,31 @@ const ExpenseApproval: React.FC = () => {
     setViewMode('list');
     await loadExpenseData();
   }, [persistDraftAutoSave, loadExpenseData]);
+
+  const updatePartnerName = (name: string) => {
+    setVoucherData(prev => {
+      if (!prev.partnerId && name.trim()) return { ...prev, newPartnerName: name };
+      return {
+        ...prev,
+        partnerId: '',
+        newPartnerName: name,
+        department: '',
+        gstNumber: '',
+        partnerRepresentative: '',
+        partnerAddress: '',
+        partnerPhone: '',
+        partnerEmail: '',
+        partnerPan: '',
+        bank: '',
+        accountNumber: '',
+        ifsc: '',
+        acHolder: '',
+        igstRate: 0,
+        cgstRate: 0,
+        sgstRate: 0,
+      };
+    });
+  };
 
   const warnIfDuplicateNewPartner = (field?: 'name' | 'gst') => {
     if (voucherData.formType !== 'general' || voucherData.partnerId || !voucherData.newPartnerName.trim()) return false;
@@ -5783,6 +5838,9 @@ const ExpenseApproval: React.FC = () => {
 
   const canUserApproveExpense = (expense: ExpenseApprovalItem) => {
     if (!['submitted', 'in_review'].includes(expense.status)) return false;
+    if (expense.itemMeta?.formType === 'petty_cash' || expense.itemMeta?.form_type === 'petty_cash') {
+      return !isSameUserId(expense.requesterId, user?.id) && isDesignatedApprover(expense);
+    }
     // root: 지정 승인자가 아니어도 타사 결의서 승인 가능
     if (isRootUser) return true;
     return isDesignatedApprover(expense);
@@ -5864,7 +5922,9 @@ const ExpenseApproval: React.FC = () => {
 
   const getExpenseGrandTotal = useCallback(
     (expense: ExpenseApprovalItem) =>
-      calcExpenseTax(expense.items, expense.itemMeta, companyGstNumber, companyGstState).grandTotal,
+      Number(expense.itemMeta?.pettyCashPlannedExpenseAmount) > 0
+        ? Number(expense.totalAmount || 0)
+        : calcExpenseTax(expense.items, expense.itemMeta, companyGstNumber, companyGstState).grandTotal,
     [companyGstNumber, companyGstState]
   );
 
@@ -6096,7 +6156,7 @@ const ExpenseApproval: React.FC = () => {
       );
       return;
     }
-    const reason = reasonText.trim();
+    const reason = formatEnglishProseCase(reasonText.trim());
     if (reasonDialogType === 'payment-approve') {
       await handleApprovePayment(reasonTargetId, reason || undefined);
       closeReasonDialog();
@@ -6180,9 +6240,10 @@ const ExpenseApproval: React.FC = () => {
     return approvers.filter((item) => {
       if (isSameUserId(item.id, user?.id)) return false;
       if (requesterId != null && isSameUserId(item.id, requesterId)) return false;
+      if (voucherData.formType === 'petty_cash' && isSameUserId(item.id, voucherData.advanceRecipientId)) return false;
       return true;
     });
-  }, [approvers, user?.id, viewMode, selectedExpense?.requesterId]);
+  }, [approvers, user?.id, viewMode, selectedExpense?.requesterId, voucherData.formType, voucherData.advanceRecipientId]);
 
   /** 승인 박스 기본 가로 = 검색 가능 승인자 중 가장 긴 이름 */
   const longestSelectableApproverNameChars = useMemo(
@@ -6378,7 +6439,7 @@ const ExpenseApproval: React.FC = () => {
 
   const handleAddExpenseComment = async (parentId?: number) => {
     if (!selectedExpense || expenseCommentSubmitting) return;
-    const text = parentId ? expenseCommentReplyDraft.trim() : expenseCommentDraft.trim();
+    const text = formatEnglishProseCase((parentId ? expenseCommentReplyDraft : expenseCommentDraft).trim());
     const files = parentId ? replyImages : commentImages;
     if (!text && files.length === 0) return;
     setExpenseCommentSubmitting(true);
@@ -6429,7 +6490,7 @@ const ExpenseApproval: React.FC = () => {
       const response = await accountingService.updateExpenseReportComment(
         selectedExpense.id,
         commentId,
-        expenseCommentEditDraft.trim()
+        formatEnglishProseCase(expenseCommentEditDraft.trim())
       );
       if (!response?.success) {
         throw new Error(response?.message || t('expenseApproval.errors.commentUpdateFailed'));
@@ -6938,11 +6999,14 @@ const ExpenseApproval: React.FC = () => {
     const isEdit = viewMode === 'edit';
     const requestTextRows = compactPettyCash ? 1 : 2;
     const useGeneralVendorLayout = voucherData.formType === 'general';
+    const canRegisterPartner = useGeneralVendorLayout && !partnerScopeEnforced && !partnerLoadError;
     const pettyCashTypeLocked = pettyCashVoucherOpen ||
       (isEdit && resolveExpenseFormType(selectedExpense?.itemMeta) === 'petty_cash' &&
         (selectedExpense?.status !== 'draft' || Boolean(selectedExpense?.itemMeta?.pettyCashExpenseId)));
     const showReceiptSection = allowsVoucherItemTaxes(voucherData.formType);
-    const savedSpendingReport = isEdit ? selectedExpense?.itemMeta?.pettyCashSpendingReport : null;
+    const savedRecipient = selectedExpense?.itemMeta?.advanceRecipientId || selectedExpense?.requesterId;
+    const savedSpendingReport = isEdit && isSameUserId(savedRecipient, voucherData.advanceRecipientId || user?.id)
+      ? selectedExpense?.itemMeta?.pettyCashSpendingReport : null;
     const spendingReport = savedSpendingReport ?? spendingReportPreview;
     const isRevisionResubmitEdit =
       isEdit &&
@@ -7457,11 +7521,9 @@ const ExpenseApproval: React.FC = () => {
                 >
                   <colgroup>
                     <col style={{ width: EXPENSE_KV_LABEL_WIDTH_PX }} />
-                    <col style={{ width: '18%' }} />
-                    <col style={{ width: 132 }} />
                     <col style={{ width: '30%' }} />
-                    <col style={{ width: 100 }} />
-                    <col style={{ width: '14%' }} />
+                    <col style={{ width: 132 }} />
+                    <col />
                   </colgroup>
                   <TableBody>
                     <TableRow>
@@ -7497,24 +7559,6 @@ const ExpenseApproval: React.FC = () => {
                         {[user?.department, user?.position]
                           .filter((v) => v && String(v).trim() && String(v).trim() !== '-')
                           .join(' / ') || '-'}
-                      </TableCell>
-                      <TableCell
-                        className="expense-request-meta-label"
-                        sx={{
-                          ...kvLabelCellSx,
-                          width: 100,
-                          minWidth: 100,
-                          maxWidth: 100,
-                          fontWeight: 400,
-                          whiteSpace: 'nowrap',
-                        }}
-                      >
-                        {t('expenseApproval.voucher.labelDateCreated')}
-                      </TableCell>
-                      <TableCell sx={{ fontWeight: 400, whiteSpace: 'nowrap' }}>
-                        {formData.dueDate
-                          ? new Date(`${formData.dueDate}T00:00:00`).toLocaleDateString(dateLocale)
-                          : new Date().toLocaleDateString(dateLocale)}
                       </TableCell>
                     </TableRow>
                   </TableBody>
@@ -7555,13 +7599,49 @@ const ExpenseApproval: React.FC = () => {
 
             {hasEmployeeRecipient(voucherData.formType) ? (
               <Box>
-                <Typography variant="subtitle2" sx={sectionTitleSx}>
+                <Typography variant="subtitle2" sx={{
+                  ...sectionTitleSx,
+                  ...(voucherData.formType === 'petty_cash' && { color: 'primary.main', fontWeight: 700 }),
+                }}>
                   {t(voucherData.formType === 'petty_cash'
                     ? 'expenseApproval.pettyCash.recipient'
                     : 'expenseApproval.voucher.sectionAdvanceRecipient')}
                 </Typography>
-                <Box sx={{ ...sectionBlockSx, border: `1px solid ${EXPENSE_VENDOR_LINE}`, p: 1.25 }}>
-                  <AdvanceRecipientFields fields={[
+                <Box sx={theme => ({
+                  ...sectionBlockSx, border: `1px solid ${EXPENSE_VENDOR_LINE}`, p: 1.25,
+                  ...(voucherData.formType === 'petty_cash' && {
+                    p: { xs: 1.5, sm: 2 },
+                    borderColor: 'primary.main',
+                    bgcolor: alpha(theme.palette.primary.main, 0.06),
+                  }),
+                })}>
+                  {voucherData.formType === 'petty_cash' && hasTransferAccess && !shortfallVoucher && (
+                    <TextField select fullWidth size="small" label={t('expenseApproval.pettyCash.recipient')}
+                      value={voucherData.advanceRecipientId || String(user?.id ?? '')}
+                      onChange={event => {
+                        const id = event.target.value;
+                        setVoucherData(current => ({
+                          ...current, advanceRecipientId: id,
+                          approvedById: isSameUserId(current.approvedById, id) ? '' : current.approvedById,
+                        }));
+                      }}
+                      sx={{
+                        ...softFieldSx,
+                        mb: 1.5,
+                        '& .MuiOutlinedInput-root.MuiInputBase-root': {
+                          height: 52,
+                          bgcolor: 'background.paper',
+                          '& fieldset': { borderColor: 'primary.main' },
+                        },
+                        '& .MuiSelect-select': { fontWeight: 600 },
+                      }}>
+                      <MenuItem value={String(user?.id ?? '')}>{user?.username}</MenuItem>
+                      {approvers.filter(person => !isSameUserId(person.id, user?.id)).map(person => (
+                        <MenuItem key={person.id} value={String(person.id)}>{person.name}</MenuItem>
+                      ))}
+                    </TextField>
+                  )}
+                  {!isOtherPettyCashRecipient && <AdvanceRecipientFields fields={[
                     [t('expenseApproval.columns.requester'), user?.username],
                     [t('expenseApproval.voucher.departmentRole'), [user?.department, user?.position].filter(Boolean).join(' / ')],
                     [t('expenseApproval.voucher.labelPartnerEmail'), user?.email],
@@ -7569,7 +7649,7 @@ const ExpenseApproval: React.FC = () => {
                     [t('expenseApproval.voucher.labelBankName'), ownAdvanceProfile?.bank_name],
                     [t('expenseApproval.voucher.labelAccountNumber'), formatBankAccountDisplay(ownAdvanceProfile?.bank_account ?? '')],
                     [t('expenseApproval.voucher.labelIfsc'), ownAdvanceProfile?.bank_ifsc],
-                  ]} />
+                  ]} />}
                 </Box>
               </Box>
             ) : (
@@ -7641,35 +7721,23 @@ const ExpenseApproval: React.FC = () => {
                         ? t('expenseApproval.voucher.partnerScopeEmpty')
                         : partnerScopeEnforced
                           ? t('expenseApproval.voucher.partnerScopeNoMatch')
-                          : t('partnerManagement.empty.noResults')
+                          : canRegisterPartner && partnerInputValue.trim()
+                            ? t('expenseApproval.voucher.newPartnerHelp')
+                            : t('partnerManagement.empty.noResults')
                   }
                     value={partners.find((item) => String(item.id) === String(voucherData.partnerId)) || null}
                   inputValue={partnerInputValue}
-                  onInputChange={(_, newInput) => setPartnerInputValue(newInput)}
-                    onChange={(_, value) => {
-                      if (!value) {
+                  onInputChange={(_, newInput, reason) => {
+                    if (reason !== 'input') return;
+                    setPartnerInputValue(newInput);
+                    if (canRegisterPartner) updatePartnerName(newInput);
+                  }}
+                  onChange={(_, value) => {
+                    if (!value) {
                       setPartnerInputValue('');
-                        setVoucherData({
-                          ...voucherData,
-                          partnerId: '',
-                          newPartnerName: '',
-                          department: '',
-                          gstNumber: '',
-                        partnerRepresentative: '',
-                        partnerAddress: '',
-                        partnerPhone: '',
-                        partnerEmail: '',
-                        partnerPan: '',
-                          bank: '',
-                          accountNumber: '',
-                          ifsc: '',
-                        acHolder: '',
-                        igstRate: 0,
-                        cgstRate: 0,
-                        sgstRate: 0,
-                        });
-                        return;
-                      }
+                      updatePartnerName('');
+                      return;
+                    }
                     setPartnerInputValue(value.company_name || '');
                     const gstNumber = pickPartnerGstNumber(value);
                       setVoucherData({
@@ -7707,32 +7775,13 @@ const ExpenseApproval: React.FC = () => {
                     <TextField
                       {...params}
                       label={t('expenseApproval.voucher.labelPartner')}
+                      inputProps={{ ...params.inputProps, maxLength: 200 }}
+                      onBlur={() => warnIfDuplicateNewPartner('name')}
                       placeholder={t('expenseApproval.placeholders.searchCompany')}
                       size="small"
                     />
                   )}
                 />
-                {useGeneralVendorLayout && !partnerScopeEnforced && !voucherData.partnerId && (
-                  <TextField
-                    label={t('expenseApproval.voucher.newPartnerName')}
-                    helperText={
-                      <Typography component="span" variant="inherit" color="error.main">
-                        {t('expenseApproval.voucher.newPartnerHelp')}
-                      </Typography>
-                    }
-                    value={voucherData.newPartnerName}
-                    onBlur={() => warnIfDuplicateNewPartner('name')}
-                    onChange={(event) => setVoucherData(prev => ({
-                      ...prev,
-                      newPartnerName: event.target.value,
-                      gstNumber: event.target.value.trim() ? prev.gstNumber : '',
-                    }))}
-                    inputProps={{ maxLength: 200 }}
-                    size="small"
-                    fullWidth
-                    sx={{ ...softFieldSx, gridColumn: '1 / -1' }}
-                  />
-                )}
                 <Box sx={useGeneralVendorLayout ? {
                   display: 'grid',
                   gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr 1fr' },
@@ -7926,6 +7975,20 @@ const ExpenseApproval: React.FC = () => {
 
             )}
             {voucherData.formType === 'petty_cash' && !shortfallVoucher && (
+              <TextField
+                label={t('expenseApproval.pettyCash.plannedExpenseAmount')}
+                helperText={t('expenseApproval.pettyCash.plannedExpenseHelp')}
+                type="number"
+                size="small"
+                value={voucherData.pettyCashPlannedExpenseAmount || ''}
+                onChange={event => setVoucherData(current => ({
+                  ...current, pettyCashPlannedExpenseAmount: Number(event.target.value) || 0,
+                }))}
+                inputProps={{ min: 0, step: 0.01 }}
+                sx={{ ...softFieldSx, width: '100%', maxWidth: 450 }}
+              />
+            )}
+            {voucherData.formType === 'petty_cash' && !shortfallVoucher && (
               spendingReport ? (
                 <PettyCashSpendingReport report={spendingReport} compact={compactPettyCash}
                   onDownload={id => void downloadVoucherPettyCashReceipt(savedSpendingReport ? selectedExpense : null, id)} />
@@ -7952,7 +8015,7 @@ const ExpenseApproval: React.FC = () => {
                     <FormControlLabel
                       control={<Checkbox size="small" sx={{ py: 0 }}
                         checked={voucherData.perLineTds}
-                        disabled={Boolean(shortfallVoucher)}
+                        disabled={Boolean(shortfallVoucher) || !hasEnteredLineItem}
                         onChange={(_, checked) => setVoucherData(prev => ({ ...prev, perLineTds: checked }))}
                       />}
                       label={<Typography sx={{ fontSize: '0.8125rem', fontWeight: 600, color: '#334155' }}>
@@ -7965,7 +8028,7 @@ const ExpenseApproval: React.FC = () => {
                         <Checkbox
                           size="small"
                           checked={Boolean(voucherData.perLineGst)}
-                          disabled={Boolean(shortfallVoucher) || !hasExpenseGstNumber(voucherData.gstNumber)}
+                          disabled={Boolean(shortfallVoucher) || !hasEnteredLineItem || !hasExpenseGstNumber(voucherData.gstNumber)}
                           onChange={(e) => togglePerLineGst(e.target.checked)}
                           sx={{ py: 0 }}
                         />
@@ -8989,7 +9052,7 @@ const ExpenseApproval: React.FC = () => {
                           readOnly: boolean
                         ) => (
                           <TableCell align="center" sx={{ ...lineItemCellSx, width: 76 }}>
-                            {!enabled || readOnly ? (
+                            {!hasEnteredLineItem || !enabled || readOnly ? (
                               <Typography component="span" variant="body2" color="text.secondary">
                                 {rateValue > 0 ? `${formatGstRateOption(rateValue)}%` : '–'}
                               </Typography>
@@ -9072,6 +9135,7 @@ const ExpenseApproval: React.FC = () => {
                               size="small"
                               type="number"
                               fullWidth
+                              disabled={!hasEnteredLineItem}
                               value={item.tdsRate || ''}
                               onChange={(e) => handleUpdateLineItem(item.id, 'tdsRate', normalizeLineItemTdsRate(Number(e.target.value)))}
                               inputProps={{ min: 0, max: 100, step: 0.01, 'aria-label': `${t('expenseApproval.voucher.perItemTdsRate')} (${index + 1})` }}
@@ -9815,6 +9879,7 @@ const ExpenseApproval: React.FC = () => {
                       : t('expenseApproval.dialog.rejectReasonPlaceholder')
               }
               value={reasonText}
+              inputProps={{ 'data-skip-proper-case': '1' }}
               onChange={(e) => setReasonText(e.target.value)}
             />
           </DialogContent>
@@ -10028,7 +10093,7 @@ const ExpenseApproval: React.FC = () => {
             variant="body2"
             sx={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word', fontSize }}
           >
-            {comment.comment}
+            {formatEnglishProseCase(comment.comment)}
           </Typography>
           {Boolean(comment.images?.length) && (
             <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 1, mt: 1 }}>
@@ -10691,9 +10756,11 @@ const ExpenseApproval: React.FC = () => {
                 </Typography>
                 <Box sx={{ ...sectionBlockSx, border: `1px solid ${EXPENSE_VENDOR_LINE}`, p: 1.25 }}>
                   <AdvanceRecipientFields fields={[
-                    [t('expenseApproval.columns.requester'), selectedExpense.requesterName],
+                    [t(detailFormType === 'petty_cash' ? 'expenseApproval.pettyCash.recipient' : 'expenseApproval.columns.requester'),
+                      meta.advanceRecipientName || selectedExpense.requesterName],
                     [t('expenseApproval.voucher.departmentRole'),
-                      [selectedExpense.requesterDepartment, selectedExpense.requesterPosition].filter(Boolean).join(' / ')],
+                      !meta.advanceRecipientId || isSameUserId(meta.advanceRecipientId, selectedExpense.requesterId)
+                        ? [selectedExpense.requesterDepartment, selectedExpense.requesterPosition].filter(Boolean).join(' / ') : ''],
                     [t('expenseApproval.voucher.labelPartnerEmail'), meta.advanceRecipientEmail],
                     [t('expenseApproval.voucher.labelPartnerPhone'), meta.advanceRecipientPhone],
                     [t('expenseApproval.voucher.labelBankName'), (meta.advanceRecipientId || meta.pettyCashExpenseId) ? meta.bank : ''],
@@ -10806,6 +10873,11 @@ const ExpenseApproval: React.FC = () => {
             </Box>
             )}
 
+            {detailFormType === 'petty_cash' && Number(meta.pettyCashPlannedExpenseAmount) > 0 && (
+              <Typography variant="body2">
+                {t('expenseApproval.pettyCash.plannedExpenseAmount')} ₹{formatDecimal2(Number(meta.pettyCashPlannedExpenseAmount))}
+              </Typography>
+            )}
             {detailFormType === 'petty_cash' && meta.pettyCashSpendingReport && (
               <PettyCashSpendingReport report={meta.pettyCashSpendingReport}
                 onDownload={id => void downloadVoucherPettyCashReceipt(selectedExpense, id)} />
@@ -11593,7 +11665,9 @@ const ExpenseApproval: React.FC = () => {
                                 </TableCell>
                                 <TableCell />
                                 <TableCell align="right" sx={expenseAmountCellSx}>
-                                  {displayExpenseCurrency(selectedExpense.currency)} {formatAmount(row.amount)}
+                                  {displayExpenseCurrency(selectedExpense.currency)} {
+                                    Number(meta.pettyCashPlannedExpenseAmount) > 0 ? formatDecimal2(row.amount) : formatAmount(row.amount)
+                                  }
                                 </TableCell>
                               </TableRow>
                             ))
@@ -11603,7 +11677,9 @@ const ExpenseApproval: React.FC = () => {
                               <TableCell />
                               <TableCell align="right" sx={expenseAmountCellSx}>
                                 {displayExpenseCurrency(selectedExpense.currency)}{' '}
-                                {formatAmount(Number(selectedExpense.paidAmount || 0))}
+                                {Number(meta.pettyCashPlannedExpenseAmount) > 0
+                                  ? formatDecimal2(Number(selectedExpense.paidAmount || 0))
+                                  : formatAmount(Number(selectedExpense.paidAmount || 0))}
                               </TableCell>
                             </TableRow>
                           )}
@@ -11675,7 +11751,7 @@ const ExpenseApproval: React.FC = () => {
                 </Typography>
                 <Box sx={{ p: 1, border: `1px solid ${EXPENSE_LINE}`, borderRadius: '6px', bgcolor: EXPENSE_MUTED_BG }}>
                   <Typography variant="body2">
-                    {meta.revisionRejectReason || meta.rejectedReason || meta.rejectedComment}
+                    {formatEnglishProseCase(String(meta.revisionRejectReason || meta.rejectedReason || meta.rejectedComment))}
                   </Typography>
                 </Box>
               </Box>
@@ -12033,6 +12109,7 @@ const ExpenseApproval: React.FC = () => {
                           : t('expenseApproval.dialog.rejectReasonPlaceholder')
                   }
                   value={reasonText}
+                  inputProps={{ 'data-skip-proper-case': '1' }}
                   onChange={(e) => setReasonText(e.target.value)}
                 />
               </DialogContent>
@@ -12441,7 +12518,9 @@ const ExpenseApproval: React.FC = () => {
 
       {pettyCashOpen ? (
         <PettyCashLedger key={effectiveCompanyId} companyId={effectiveCompanyId} canRecord={!createGuard.disabled}
-          today={todayIndiaYmd()} onRequestFunds={() => handleCreateExpense(true)}
+          viewerId={user?.id == null ? undefined : Number(user.id)} people={approvers} viewAll={isRootUser}
+          today={todayIndiaYmd()} onRequestFunds={shortfall => handleCreateExpense(true, undefined, shortfall)}
+          onRequestForRecipient={hasTransferAccess && !createGuard.disabled ? id => handleCreateExpense(true, id) : undefined}
           onOpenVoucher={id => void openPettyCashVoucher(id)} />
       ) : (<>
       <Card elevation={0} sx={{ ...mvsBodyCardSx, mb: 3 }}>
@@ -12879,7 +12958,7 @@ const ExpenseApproval: React.FC = () => {
                   {renderExpensePdfCheckbox(expense)}
                   <Button
                     fullWidth
-                    onClick={() => handleViewExpense(expense)}
+                    onClick={() => handleExpenseListClick(expense)}
                     sx={{ minHeight: 40, justifyContent: 'flex-start', textAlign: 'left', p: 0, textTransform: 'none', gap: 0.5 }}
                   >
                     <Typography variant="subtitle2" fontWeight={700} sx={{ minWidth: 0, overflowWrap: 'anywhere' }}>
@@ -12895,14 +12974,17 @@ const ExpenseApproval: React.FC = () => {
                       ? new Date(`${formatLocalYmd(expense.createdAt)}T00:00:00`).toLocaleDateString(dateLocale)
                       : '?'}
                   </Typography>
-                  {canViewAllCompanies && expense.companyName && (
+                  {showCompanyNameInList && expense.companyName && (
                     <Typography variant="caption" color="text.secondary" sx={{ display: 'block', overflowWrap: 'anywhere' }}>
                       {expense.companyName}
                     </Typography>
                   )}
                   <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.75, alignItems: 'center', mt: 1 }}>
                     <Typography variant="body2" fontWeight={700}>
-                      {displayExpenseCurrency(expense.currency)} {formatAmount(getExpenseGrandTotal(expense))}
+                      {displayExpenseCurrency(expense.currency)} {
+                        Number(expense.itemMeta?.pettyCashPlannedExpenseAmount) > 0
+                          ? formatDecimal2(getExpenseGrandTotal(expense)) : formatAmount(getExpenseGrandTotal(expense))
+                      }
                     </Typography>
                     {listTab === 'transfer' ? getTransferStatusChip(expense) : getStatusChip(resolveDisplayStatus(expense))}
                     {getPriorityChip(expense.priority)}
@@ -13048,7 +13130,15 @@ const ExpenseApproval: React.FC = () => {
                 {visibleExpenses.map((expense, index) => (
                 <TableRow
                   key={expense.id}
-                  onClick={() => handleViewExpense(expense)}
+                  onClick={() => handleExpenseListClick(expense)}
+                  tabIndex={isRevisionRejectedExpense(expense) ? 0 : undefined}
+                  onKeyDown={(event) => {
+                    if (event.target === event.currentTarget && isRevisionRejectedExpense(expense) &&
+                      (event.key === 'Enter' || event.key === ' ')) {
+                      event.preventDefault();
+                      handleExpenseListClick(expense);
+                    }
+                  }}
                     sx={{ cursor: 'pointer', '&:active': { bgcolor: 'action.selected' } }}
                   >
                   <TableCell align="center" sx={{ width: 44, px: 0 }} onClick={event => event.stopPropagation()}>
@@ -13090,7 +13180,7 @@ const ExpenseApproval: React.FC = () => {
                       </Typography>
                       <ExpenseCommentCountBadge expense={expense} />
                     </Box>
-                    {canViewAllCompanies && expense.companyName ? (
+                    {showCompanyNameInList && expense.companyName ? (
                       <Typography variant="caption" color="text.secondary" display="block" noWrap>
                         {expense.companyName}
                       </Typography>
@@ -13114,7 +13204,10 @@ const ExpenseApproval: React.FC = () => {
                   </TableCell>
                   <TableCell sx={{ width: 136, minWidth: 136, maxWidth: 136 }}>
                     <Typography variant="body2" fontWeight="bold" noWrap sx={{ fontVariantNumeric: 'tabular-nums' }}>
-                      {displayExpenseCurrency(expense.currency)} {formatAmount(getExpenseGrandTotal(expense))}
+                      {displayExpenseCurrency(expense.currency)} {
+                        Number(expense.itemMeta?.pettyCashPlannedExpenseAmount) > 0
+                          ? formatDecimal2(getExpenseGrandTotal(expense)) : formatAmount(getExpenseGrandTotal(expense))
+                      }
                     </Typography>
                     {listTab === 'transfer' && Number(expense.paidAmount || 0) > 0 && (
                       <Typography variant="caption" color="text.secondary" display="block" noWrap>
@@ -13211,6 +13304,32 @@ const ExpenseApproval: React.FC = () => {
       {/* 스낵바 */}
       {!pettyCashVoucherOpen && statusSnackbars}
       {attachmentPreviewDialog}
+
+      <Dialog open={revisionReasonExpense !== null} onClose={() => setRevisionReasonExpense(null)}
+        maxWidth="xs" fullWidth aria-labelledby="expense-revision-reason-title"
+        slotProps={{ paper: { sx: getMvsDialogPaperSx(theme) } }}>
+        <DialogTitle id="expense-revision-reason-title">
+          {t('expenseApproval.detail.revisionRejectComment')}
+        </DialogTitle>
+        <DialogContent dividers>
+          <Typography variant="body2" color="error.dark" sx={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
+            {formatEnglishProseCase(String(revisionReasonExpense?.itemMeta?.revisionRejectReason ||
+              revisionReasonExpense?.itemMeta?.rejectedReason || revisionReasonExpense?.itemMeta?.rejectedComment || '').trim())
+              || t('expenseApproval.detail.revisionRejectReasonMissing')}
+          </Typography>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setRevisionReasonExpense(null)}>{t('common.close')}</Button>
+          {revisionReasonExpense && (
+            <Button variant="contained" onClick={() => {
+              setRevisionReasonExpense(null);
+              handleViewExpense(revisionReasonExpense);
+            }}>
+              {t('expenseApproval.detail.openVoucher')}
+            </Button>
+          )}
+        </DialogActions>
+      </Dialog>
 
       <Dialog open={deleteTargetId !== null} onClose={() => setDeleteTargetId(null)} maxWidth="xs" fullWidth>
         <DialogTitle>{t('expenseApproval.dialog.deleteTitle')}</DialogTitle>

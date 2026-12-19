@@ -40,6 +40,7 @@ import {
   type PfMode
 } from '../services/indianStatutoryPayroll';
 import { resolveCompanyRegisteredStateCode } from '../utils/indianProfessionalTax';
+import { indianResidenceState } from '../utils/indianResidenceState';
 import {
   buildPayrollGridSettingsPatch,
   mergePayrollGridIntoCompanySettings,
@@ -271,6 +272,7 @@ export const getPayrolls = async (req: RequestWithUser, res: Response) => {
             'department',
             'position',
             'employee_number',
+            'address',
             'birth_date',
             'hire_date',
             'employment_type',
@@ -287,7 +289,13 @@ export const getPayrolls = async (req: RequestWithUser, res: Response) => {
 
     res.json({
       success: true,
-      data: payrolls.rows,
+      data: payrolls.rows.map((row: Payroll) => {
+        const data = row.toJSON();
+        const employee = (data as typeof data & { employee?: { address?: string } | null }).employee;
+        if (!employee) return data;
+        const { address, ...employeeFields } = employee;
+        return { ...data, employee: { ...employeeFields, residence_state: indianResidenceState(address) } };
+      }),
       pagination: {
         total: payrolls.count,
         page: Number(page),
@@ -1552,9 +1560,11 @@ const resolvePayrollNetSalary = (payroll: any, preferredNet?: number | null): nu
   const tds = Number(payroll?.tax_amount) || 0;
   const statutory = pf + esic + pt + tds;
   const deductField = Number(payroll?.deductions) || 0;
+  const hasCustomDeductions = Object.entries(extra.custom_allowances ?? {})
+    .some(([id, amount]) => id.startsWith('deduction__') && Number(amount) > 0);
   // deductions 컬럼이 총공제면 그대로, 선공제(advance)만이면 statutory에 가산
   const totalDed =
-    Number(extra.salary_advance_deduction) > 0
+    hasCustomDeductions || Number(extra.salary_advance_deduction) > 0
       ? statutory + Math.max(0, deductField)
       : deductField >= statutory ? deductField : statutory + Math.max(0, deductField);
   if (Number.isFinite(gross) && gross > 0) {

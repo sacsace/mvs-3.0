@@ -5,6 +5,7 @@ interface PartnerGstNumberAttributes {
   id: number;
   partner_id: number;
   gst_number: string;
+  address?: string;
   is_active: boolean;
   created_at?: Date;
   updated_at?: Date;
@@ -16,6 +17,7 @@ class PartnerGstNumber extends Model<PartnerGstNumberAttributes, PartnerGstNumbe
   public id!: number;
   public partner_id!: number;
   public gst_number!: string;
+  public address?: string;
   public is_active!: boolean;
   public readonly created_at!: Date;
   public readonly updated_at!: Date;
@@ -41,6 +43,7 @@ PartnerGstNumber.init(
       type: DataTypes.STRING(50),
       allowNull: false
     },
+    address: { type: DataTypes.TEXT, allowNull: true },
     is_active: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: true },
   },
   {

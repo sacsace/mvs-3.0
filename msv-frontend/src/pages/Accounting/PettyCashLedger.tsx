@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
-  Alert, Box, Button, Card, CardContent, Dialog, DialogActions, DialogContent, DialogTitle, LinearProgress,
+  Alert, Box, Button, Card, CardContent, Dialog, DialogActions, DialogContent, DialogTitle, LinearProgress, MenuItem,
   Stack, Table, TableBody, TableCell, TableContainer, TableHead, TablePagination, TableRow, TextField, Typography, useTheme,
 } from '@mui/material';
 import { useTranslation } from 'react-i18next';
@@ -9,40 +9,19 @@ import { getMvsDialogPaperSx } from '../../components/Common/mvsDialogShell';
 import QRCode from 'qrcode';
 
 type Ledger = Awaited<ReturnType<typeof accountingService.getPettyCashLedger>>;
-type Entry = Ledger['entries'][number];
-type FundingPeriod = { start: string; end: string; entries: Entry[] };
+type Participant = { id: number; name: string };
+type FundingShortfall = { plannedAmount: number; amount: number; description: string };
 
 const isReceiptImage = (type: string) => type === 'image/png' || type === 'image/jpeg';
 const receiptExtension = /\.(pdf|png|jpe?g)$/i;
+const receiptExtensions: Record<string, string> = { 'application/pdf': 'pdf', 'image/jpeg': 'jpg', 'image/png': 'png' };
+const ledgerRefreshIntervalMs = 10_000;
 
-function getLatestFundingPeriod(entries: Entry[]) {
-  const chronological = [...entries].sort((a, b) => a.date.localeCompare(b.date) ||
-    ((a.occurred_at && b.occurred_at)
-      ? a.occurred_at.localeCompare(b.occurred_at)
-      : (a.kind === b.kind ? 0 : a.kind === 'funding' ? -1 : 1)) || a.id - b.id);
-  let latest: FundingPeriod | undefined;
-  let active: FundingPeriod | undefined;
-  let balance = 0;
-  for (const entry of chronological) {
-    if (!active && entry.kind === 'funding') {
-      active = { start: entry.date, end: '', entries: [] };
-      latest = active;
-    }
-    const cents = Math.round(Number(entry.amount) * 100);
-    balance += entry.kind === 'funding' ? cents : -cents;
-    if (!active) continue;
-    active.entries.push(entry);
-    if (balance <= 0) {
-      active.end = entry.date;
-      active = undefined;
-    }
-  }
-  return latest;
-}
-
-export default function PettyCashLedger({ companyId, canRecord, today, onRequestFunds, onOpenVoucher }: {
-  companyId: number; canRecord: boolean; today: string; onRequestFunds: () => void;
+export default function PettyCashLedger({ companyId, canRecord, today, onRequestFunds, onOpenVoucher, viewerId, people = [], viewAll = false, onRequestForRecipient }: {
+  companyId: number; canRecord: boolean; today: string; onRequestFunds: (shortfall?: FundingShortfall) => void;
   onOpenVoucher: (id: number) => void;
+  onRequestForRecipient?: (id?: number) => void;
+  viewerId?: number; people?: Participant[]; viewAll?: boolean;
 }) {
   const { t, i18n } = useTranslation();
   const theme = useTheme();
@@ -55,21 +34,33 @@ export default function PettyCashLedger({ companyId, canRecord, today, onRequest
   const [receipt, setReceipt] = useState<File | null>(null);
   const [imagePreview, setImagePreview] = useState<{ file: File; url: string } | null>(null);
   const [previewOpen, setPreviewOpen] = useState(false);
+  const [historyReceipt, setHistoryReceipt] = useState<{ id: number; description: string } | null>(null);
+  const [historyPreview, setHistoryPreview] = useState<{ url: string; type: string } | 'failed' | null>(null);
   const [receiptUploadId, setReceiptUploadId] = useState<string>();
   const [qrUpload, setQrUpload] = useState<{ id: string; url: string; image: string } | null>(null);
   const [qrLoading, setQrLoading] = useState(false);
   const [error, setError] = useState('');
+  const [ledgerLoadError, setLedgerLoadError] = useState(false);
   const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
+  const ledgerRead = useRef<AbortController | null>(null);
   const [reloadCount, setReloadCount] = useState(0);
   const [customRange, setCustomRange] = useState<{ start: string; end: string } | null>(null);
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(0);
+  const [selectedCustodian, setSelectedCustodian] = useState('');
   const request = useRef<{
-    kind: typeof kind; amount: number; description: string; date: string; receipt: File | null; receiptUploadId?: string; key: string;
+    kind: typeof kind; amount: number; description: string; date: string; receipt: File | null; receiptUploadId?: string;
+    key: string;
   } | null>(null);
   const returning = kind === 'return';
   const exceedsBalance = ledger !== null && Number(amount) > 0 &&
     Math.round(Number(amount) * 100) > Math.round(ledger.balance * 100);
+  const shortfall = !returning && exceedsBalance && ledger && Number.isSafeInteger(Math.round(Number(amount) * 100))
+    ? { plannedAmount: Math.round(Number(amount) * 100) / 100,
+        amount: (Math.round(Number(amount) * 100) - Math.round(ledger.balance * 100)) / 100,
+        description: description.trim() }
+    : undefined;
   const previewUrl = imagePreview && imagePreview.file === receipt ? imagePreview.url : undefined;
 
   useEffect(() => {
@@ -85,16 +76,40 @@ export default function PettyCashLedger({ companyId, canRecord, today, onRequest
   }, [receipt]);
 
   useEffect(() => {
-    const request = new AbortController();
+    let loaded = false;
     setLedger(null);
-    setError('');
-    accountingService.getPettyCashLedger(companyId, request.signal).then(data => {
-      if (!request.signal.aborted) setLedger(data);
-    }).catch(() => {
-      if (!request.signal.aborted) setError(t('expenseApproval.pettyCash.loadFailed'));
-    });
-    return () => request.abort();
-  }, [companyId, reloadCount, t]);
+    setLedgerLoadError(false);
+    const refresh = async () => {
+      if (ledgerRead.current || savingRef.current) return;
+      const read = new AbortController();
+      ledgerRead.current = read;
+      try {
+        const data = await accountingService.getPettyCashLedger(companyId, read.signal);
+        if (read.signal.aborted) return;
+        loaded = true;
+        setLedger(data);
+        setLedgerLoadError(false);
+      } catch {
+        if (!read.signal.aborted && !loaded) setLedgerLoadError(true);
+      } finally {
+        if (ledgerRead.current === read) ledgerRead.current = null;
+      }
+    };
+    const refreshWhenVisible = () => {
+      if (!document.hidden) void refresh();
+    };
+    void refresh();
+    const timer = window.setInterval(refreshWhenVisible, ledgerRefreshIntervalMs);
+    document.addEventListener('visibilitychange', refreshWhenVisible);
+    window.addEventListener('focus', refreshWhenVisible);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', refreshWhenVisible);
+      window.removeEventListener('focus', refreshWhenVisible);
+      ledgerRead.current?.abort();
+      ledgerRead.current = null;
+    };
+  }, [companyId, reloadCount]);
 
   useEffect(() => {
     if (!qrUpload) return;
@@ -158,7 +173,10 @@ export default function PettyCashLedger({ companyId, canRecord, today, onRequest
 
   const addEntry = async (event: FormEvent) => {
     event.preventDefault();
-    if (saving || !canRecord || (!receipt && !receiptUploadId)) return;
+    if (savingRef.current || !canRecord || (!receipt && !receiptUploadId)) return;
+    savingRef.current = true;
+    ledgerRead.current?.abort();
+    ledgerRead.current = null;
     setSaving(true);
     setError('');
     try {
@@ -175,7 +193,7 @@ export default function PettyCashLedger({ companyId, canRecord, today, onRequest
         requestKey: request.current!.key,
       });
       request.current = null;
-      setLedger(data);
+      setLedger(current => ({ ...data, fundingApprovers: data.fundingApprovers ?? current?.fundingApprovers }));
       setDescription('');
       setAmount('');
       setReceipt(null);
@@ -190,6 +208,7 @@ export default function PettyCashLedger({ companyId, canRecord, today, onRequest
         setError(response?.message || label('saveFailed'));
       }
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   };
@@ -204,12 +223,34 @@ export default function PettyCashLedger({ companyId, canRecord, today, onRequest
     setError('');
   };
 
+  useEffect(() => {
+    if (!historyReceipt) return;
+    let active = true;
+    let url: string | undefined;
+    accountingService.downloadPettyCashReceipt(companyId, historyReceipt.id).then(blob => {
+      if (!active) return;
+      if (!receiptExtensions[blob.type]) throw new Error('INVALID_PETTY_CASH_RECEIPT');
+      url = URL.createObjectURL(blob);
+      setHistoryPreview({ url, type: blob.type });
+    }).catch(() => {
+      if (active) setHistoryPreview('failed');
+    });
+    return () => {
+      active = false;
+      if (url) URL.revokeObjectURL(url);
+    };
+  }, [companyId, historyReceipt]);
+
+  const openHistoryReceipt = (entry: { id: number; description: string }) => {
+    setHistoryPreview(null);
+    setHistoryReceipt({ id: entry.id, description: entry.description });
+  };
+
   const downloadReceipt = async (id: number) => {
     setError('');
     try {
       const blob = await accountingService.downloadPettyCashReceipt(companyId, id);
-      const extensions: Record<string, string> = { 'application/pdf': 'pdf', 'image/jpeg': 'jpg', 'image/png': 'png' };
-      const extension = extensions[blob.type];
+      const extension = receiptExtensions[blob.type];
       if (!extension) throw new Error('INVALID_PETTY_CASH_RECEIPT');
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
@@ -223,17 +264,40 @@ export default function PettyCashLedger({ companyId, canRecord, today, onRequest
   };
   const money = (value: number) => value.toLocaleString(i18n.language, { style: 'currency', currency: 'INR' });
   const query = search.trim().toLocaleLowerCase();
-  const latestFundingPeriod = useMemo(() => getLatestFundingPeriod(ledger?.entries ?? []), [ledger]);
-  const selectedPeriod = customRange ? undefined : latestFundingPeriod;
-  const displayedFromDate = customRange?.start ?? selectedPeriod?.start ?? '';
-  const displayedToDate = customRange?.end ?? selectedPeriod?.end ?? '';
+  const peopleById = new Map(people.map(person => [person.id, person.name]));
+  const personName = (id?: number | null) => id ? (peopleById.get(id) ?? `#${id}`) : '—';
+  const fundingApprovers = ledger?.fundingApprovers ?? [];
+  const custodianIds = [...new Set([
+    viewerId,
+    ...(ledger?.entries.map(entry => entry.custodian_id) ?? []),
+    ...fundingApprovers.map(entry => entry.custodian_id),
+  ])]
+    .filter((id): id is number => id != null);
+  const showCustodian = viewAll || custodianIds.some(id => id !== viewerId);
+  const selectedId = selectedCustodian === 'all'
+    ? undefined
+    : custodianIds.find(id => String(id) === selectedCustodian) ?? viewerId;
+  const viewingOther = selectedId != null && selectedId !== viewerId;
+  const approverLabel = selectedId != null
+    ? fundingApprovers.find(entry => entry.custodian_id === selectedId)?.approver_name
+    : fundingApprovers.map(entry =>
+      `${personName(entry.custodian_id)} — ${entry.approver_name ?? label('fundingApproverUnassigned')}`).join(' · ');
+  const visibleEntries = useMemo(() => (ledger?.entries ?? []).filter(entry =>
+    selectedId == null || entry.custodian_id === selectedId), [ledger, selectedId]);
+  const displayedBalance = viewingOther
+    ? visibleEntries.some(entry => entry.kind === 'funding')
+      ? visibleEntries.reduce((total, entry) =>
+        total + Math.round(Number(entry.amount) * 100) * (entry.kind === 'funding' ? 1 : -1), 0) / 100
+      : undefined
+    : ledger?.balance;
+  const displayedFromDate = customRange?.start ?? '';
+  const displayedToDate = customRange?.end ?? '';
   const updateDateRange = (start: string, end: string) => {
     setCustomRange({ start, end });
     setPage(0);
   };
-  const periodEntries = selectedPeriod ? [...selectedPeriod.entries].reverse() : (ledger?.entries ?? []);
   const invalidRange = Boolean(displayedFromDate && displayedToDate && displayedFromDate > displayedToDate);
-  const entries = invalidRange ? [] : periodEntries.filter(entry =>
+  const entries = invalidRange ? [] : visibleEntries.filter(entry =>
     (!customRange || ((!customRange.start || entry.date >= customRange.start) && (!customRange.end || entry.date <= customRange.end))) &&
     (!query || entry.description.toLocaleLowerCase().includes(query))
   );
@@ -245,46 +309,74 @@ export default function PettyCashLedger({ companyId, canRecord, today, onRequest
       <Card variant="outlined" component="section" aria-labelledby="petty-cash-title" sx={{ borderColor: 'common.black' }}>
         <CardContent>
           <Stack spacing={2}>
-            <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1} justifyContent="space-between" alignItems={{ sm: 'center' }}>
-              <Typography id="petty-cash-title" variant="h6">{label('title')}</Typography>
-              {canRecord && (
+            <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1} useFlexGap flexWrap="wrap"
+              justifyContent="space-between" alignItems={{ sm: 'center' }}>
+              <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2} alignItems={{ sm: 'center' }}>
+                <Typography id="petty-cash-title" variant="h6">{label('title')}</Typography>
+                {showCustodian && (
+                  <TextField select size="small" label={label('selectCustodian')} sx={{ minWidth: { sm: 200 } }}
+                    value={selectedId == null ? 'all' : String(selectedId)} onChange={event => {
+                      setSelectedCustodian(event.target.value);
+                      setCustomRange(null);
+                      setSearch('');
+                      setPage(0);
+                    }}>
+                    <MenuItem value="all">{label('allCustodians')}</MenuItem>
+                    {custodianIds.map(id => (
+                      <MenuItem key={id} value={String(id)}>{id === viewerId ? label('myLedger') : personName(id)}</MenuItem>
+                    ))}
+                  </TextField>
+                )}
+              </Stack>
+              {(onRequestForRecipient || (canRecord && !viewingOther)) && (
                 <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1}>
-                  <Button variant="outlined" onClick={toggleReturn}
+                  {canRecord && !viewingOther && <><Button variant="outlined" onClick={toggleReturn}
                     disabled={saving || qrLoading || (!returning && !(ledger && ledger.balance > 0))}>
                     {label(returning ? 'cancelReturn' : 'returnBalance')}
                   </Button>
-                  <Button variant="contained" onClick={onRequestFunds} disabled={saving}>
+                  <Button variant="contained" onClick={() => onRequestFunds(shortfall)}
+                    disabled={saving || (ledger?.balance !== 0 && !shortfall)}>
                     {label('requestFunds')}
-                  </Button>
+                  </Button></>}
+                  {onRequestForRecipient && (
+                    <Button variant="outlined" disabled={saving} onClick={() => onRequestForRecipient(selectedId)}>
+                      {label('requestForRecipient')}
+                    </Button>
+                  )}
                 </Stack>
               )}
             </Stack>
-            {error && (
+            {(error || ledgerLoadError) && (
               <Alert severity="error" action={!ledger && (
                 <Button color="inherit" size="small" onClick={() => setReloadCount(count => count + 1)}>
                   {label('retry')}
                 </Button>
               )}>
-                {error}
+                {error || label('loadFailed')}
               </Alert>
             )}
-            {!ledger && !error && <LinearProgress />}
-            {ledger?.entries.length === 0 && (
+            {!ledger && !ledgerLoadError && <LinearProgress />}
+            {ledger && (
+              <Typography variant="body2">
+                <Box component="strong" sx={{ mr: 1 }}>{label('fundingApprover')}</Box>
+                {approverLabel || label('fundingApproverUnassigned')}
+              </Typography>
+            )}
+            {ledger && visibleEntries.length === 0 && (
               <Typography role="status" variant="body2" color="text.secondary">
                 {label('empty')}
               </Typography>
             )}
             {ledger && ledger.entries.length > 0 && (
               <>
-                <Stack spacing={0.75} sx={{ p: 2, bgcolor: 'action.hover', borderRadius: 1 }}>
+                {displayedBalance != null && <Stack spacing={0.75} sx={{ p: 2, bgcolor: 'action.hover', borderRadius: 1 }}>
                   <Typography variant="h6" color="error.main"
                     sx={{ fontVariantNumeric: 'tabular-nums' }}>
-                    {label('balance')} <Box component="strong" sx={{ fontWeight: 700 }}>{money(ledger.balance)}</Box>
+                    {label(showCustodian && !viewingOther ? 'ownBalance' : 'balance')} <Box component="strong" sx={{ fontWeight: 700 }}>{money(displayedBalance)}</Box>
                   </Typography>
-                  <Typography variant="body2" color="text.secondary">{label('fundingHint')}</Typography>
-                  {!exceedsBalance && <Typography variant="body2" color="text.secondary">{label('shortfallHint')}</Typography>}
-                </Stack>
-                {canRecord && (
+                  {!viewingOther && <Typography variant="body2" color="text.secondary">{label('fundingHint')}</Typography>}
+                </Stack>}
+                {canRecord && !viewingOther && (ledger.balance > 0 || returning) && (
                   <Stack component="form" onSubmit={addEntry} spacing={1.5} onPaste={event => {
                     if (saving || qrLoading || qrUpload) return;
                     const clipboard = event.clipboardData;
@@ -295,7 +387,12 @@ export default function PettyCashLedger({ companyId, canRecord, today, onRequest
                     attachReceipt(image);
                   }}>
                     {returning && <Alert severity="info">{label('returnHint')}</Alert>}
-                    {exceedsBalance && <Alert severity="warning">{label(returning ? 'returnExceedsBalance' : 'shortfallHint')}</Alert>}
+                    {exceedsBalance && (
+                      <Alert severity="warning">
+                        {shortfall ? t('expenseApproval.pettyCash.shortfallRequestHint', { amount: money(shortfall.amount) })
+                          : label(returning ? 'returnExceedsBalance' : 'shortfallHint')}
+                      </Alert>
+                    )}
                     <Stack spacing={1.5} direction={{ xs: 'column', sm: 'row' }}>
                       <TextField required size="small" type="date" label={label(returning ? 'depositDate' : 'date')} value={date}
                         sx={{ width: { xs: '100%', sm: 180 }, flexShrink: 0 }}
@@ -352,7 +449,7 @@ export default function PettyCashLedger({ companyId, canRecord, today, onRequest
           </Stack>
         </CardContent>
       </Card>
-      {ledger && ledger.entries.length > 0 && (
+      {ledger && visibleEntries.length > 0 && (
         <Card variant="outlined" component="section" aria-labelledby="petty-cash-history-title" sx={{ minWidth: 0 }}>
           <CardContent>
             <Stack spacing={2}>
@@ -365,7 +462,7 @@ export default function PettyCashLedger({ companyId, canRecord, today, onRequest
                     onChange={event => updateDateRange(event.target.value, displayedToDate)} />
                   <TextField type="date" size="small" label={label('toDate')} value={displayedToDate}
                     sx={{ minWidth: 165 }} error={invalidRange}
-                    helperText={invalidRange ? label('invalidRange') : selectedPeriod && !displayedToDate ? label('ongoingPeriod') : undefined}
+                    helperText={invalidRange ? label('invalidRange') : undefined}
                     slotProps={{ inputLabel: { shrink: true }, htmlInput: { min: displayedFromDate || undefined } }}
                     onChange={event => updateDateRange(displayedFromDate, event.target.value)} />
                   <TextField size="small" label={label('searchHistory')} value={search}
@@ -383,34 +480,57 @@ export default function PettyCashLedger({ companyId, canRecord, today, onRequest
                         <TableRow>
                           <TableCell>{label('historyDate')}</TableCell>
                           <TableCell>{label('type')}</TableCell>
+                          {showCustodian && <TableCell>{label('custodian')}</TableCell>}
                           <TableCell>{label('description')}</TableCell>
+                          <TableCell>{label('entryApprover')}</TableCell>
+                          <TableCell>{label('entryReferences')}</TableCell>
                           <TableCell align="right">{label('amount')}</TableCell>
                           <TableCell>{label('historyProof')}</TableCell>
                         </TableRow>
                       </TableHead>
                       <TableBody>
-                        {entries.slice(currentPage * pageSize, (currentPage + 1) * pageSize).map(entry => (
-                          <TableRow key={entry.entry_key ?? `${entry.kind}-${entry.id}`}>
-                            <TableCell sx={{ whiteSpace: 'nowrap' }}>{entry.date}</TableCell>
-                            <TableCell sx={{ whiteSpace: 'nowrap' }}>{label(entry.kind)}</TableCell>
-                            <TableCell>
-                              {entry.description || '—'}
-                              {entry.funding_voucher_id && (
-                                <Button size="small" onClick={() => onOpenVoucher(entry.funding_voucher_id!)}>
-                                  {label('openShortfallVoucher')}
-                                </Button>
-                              )}
-                            </TableCell>
-                            <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>
-                              {entry.kind === 'funding' ? '+' : '−'}{money(Number(entry.amount))}
-                            </TableCell>
-                            <TableCell sx={{ whiteSpace: 'nowrap' }}>
-                              {entry.kind !== 'funding' && (entry.receipt_type
-                                ? <Button size="small" onClick={() => void downloadReceipt(entry.id)}>{label('downloadReceipt')}</Button>
-                                : label('receiptMissing'))}
-                            </TableCell>
-                          </TableRow>
-                        ))}
+                        {entries.slice(currentPage * pageSize, (currentPage + 1) * pageSize).map(entry => {
+                          const hasReceipt = entry.kind !== 'funding' && Boolean(entry.receipt_type);
+                          return (
+                            <TableRow key={entry.entry_key ?? `${entry.kind}-${entry.id}`}
+                              hover={hasReceipt} sx={hasReceipt ? { cursor: 'pointer' } : undefined}
+                              onClick={hasReceipt ? () => openHistoryReceipt(entry) : undefined}>
+                              <TableCell sx={{ whiteSpace: 'nowrap' }}>{entry.date}</TableCell>
+                              <TableCell sx={{ whiteSpace: 'nowrap' }}>{label(entry.kind)}</TableCell>
+                              {showCustodian && <TableCell>{personName(entry.custodian_id)}</TableCell>}
+                              <TableCell>
+                                {entry.description || '—'}
+                                {entry.funding_voucher_id && (
+                                  <Button size="small" onClick={event => {
+                                    event.stopPropagation();
+                                    onOpenVoucher(entry.funding_voucher_id!);
+                                  }}>
+                                    {label('openShortfallVoucher')}
+                                  </Button>
+                                )}
+                              </TableCell>
+                              <TableCell>{personName(entry.approver_id)}</TableCell>
+                              <TableCell>{entry.cc_user_ids?.map(personName).join(', ') || '—'}</TableCell>
+                              <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>
+                                {entry.kind === 'funding' ? '+' : '−'}{money(Number(entry.amount))}
+                              </TableCell>
+                              <TableCell sx={{ whiteSpace: 'nowrap' }}>
+                                {entry.kind !== 'funding' && (hasReceipt
+                                  ? <>
+                                    <Button size="small" aria-haspopup="dialog" onClick={event => {
+                                      event.stopPropagation();
+                                      openHistoryReceipt(entry);
+                                    }}>{label('previewReceipt')}</Button>
+                                    <Button size="small" onClick={event => {
+                                      event.stopPropagation();
+                                      void downloadReceipt(entry.id);
+                                    }}>{label('downloadReceipt')}</Button>
+                                  </>
+                                  : label('receiptMissing'))}
+                              </TableCell>
+                            </TableRow>
+                          );
+                        })}
                       </TableBody>
                     </Table>
                   </TableContainer>
@@ -430,6 +550,31 @@ export default function PettyCashLedger({ companyId, canRecord, today, onRequest
           </CardContent>
         </Card>
       )}
+        <Dialog open={Boolean(historyReceipt)} onClose={() => setHistoryReceipt(null)} fullWidth maxWidth="md"
+          slotProps={{ paper: { sx: getMvsDialogPaperSx(theme) } }} aria-labelledby="petty-cash-history-preview-title">
+          <DialogTitle id="petty-cash-history-preview-title">{label('previewReceipt')}</DialogTitle>
+          <DialogContent dividers>
+            {historyReceipt?.description && <Typography variant="body2" sx={{ mb: 1 }}>{historyReceipt.description}</Typography>}
+            {!historyPreview ? <LinearProgress aria-label={label('previewReceipt')} />
+              : historyPreview === 'failed' ? <Alert severity="error">{label('previewFailed')}</Alert>
+              : isReceiptImage(historyPreview.type) ? (
+                <Box component="img" src={historyPreview.url} alt={label('previewReceipt')}
+                  sx={{ display: 'block', maxWidth: '100%', maxHeight: '65vh', mx: 'auto', objectFit: 'contain' }} />
+              ) : (
+                <Box component="iframe" src={historyPreview.url} title={label('previewReceipt')}
+                  sx={{ display: 'block', width: '100%', height: '65vh', border: 0 }} />
+              )}
+          </DialogContent>
+          <DialogActions>
+            {historyReceipt && historyPreview && historyPreview !== 'failed' && (
+              <Button component="a" href={historyPreview.url}
+                download={`petty-cash-${historyReceipt.id}.${receiptExtensions[historyPreview.type]}`}>
+                {label('downloadReceipt')}
+              </Button>
+            )}
+            <Button onClick={() => setHistoryReceipt(null)}>{label('close')}</Button>
+          </DialogActions>
+        </Dialog>
         {previewUrl && (
           <Dialog open={previewOpen} onClose={() => setPreviewOpen(false)} fullWidth maxWidth="md"
             slotProps={{ paper: { sx: getMvsDialogPaperSx(theme) } }} aria-labelledby="petty-cash-preview-title">

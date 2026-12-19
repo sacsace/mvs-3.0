@@ -353,7 +353,8 @@ router.post('/expenses/upload-receipt', authenticateExpenseReceiptUpload,
   receiptUpload.single('file'), validateExpenseReceiptFiles, uploadExpenseReceiptByToken);
 const pettyCashReceiptUpload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 5 * 1024 * 1024, files: 1, fields: 6, fieldSize: 2048 },
+  // Entry form: five required fields, kind, approver, references, and the QR upload ID.
+  limits: { fileSize: 5 * 1024 * 1024, files: 1, fields: 9, fieldSize: 2048 },
 });
 router.post('/petty-cash/receipt-upload', pettyCashReceiptUpload.single('receipt'), uploadPettyCashReceiptByToken);
 

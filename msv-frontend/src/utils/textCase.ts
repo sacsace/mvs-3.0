@@ -7,6 +7,30 @@ export function toSentenceCase(value: string | null | undefined): string {
   return s.slice(0, firstLetter) + s.charAt(firstLetter).toUpperCase() + s.slice(firstLetter + 1).toLowerCase();
 }
 
+const commonSentenceWords = new Set(
+  'a an the and or but nor so yet if then than that this these those in on at by for from of with without to as is am are was were be been being has have had do does did can could will would should may might must not no yes we you they he she it me us them my your our their already still just only also please need needs make made payment payments paid pay date invoice amount check checked confirm confirmed send sent receive received approve approved correct corrected update updated attach attached verify verified required'.split(' ')
+);
+
+/** Sentence casing for prose without lowercasing names, codes or acronyms. */
+export function formatEnglishProseCase(value: string): string {
+  const words = value.match(/\b[A-Za-z]+\b/g) ?? [];
+  const ordinaryWords = words.filter(word => commonSentenceWords.has(word.toLowerCase()));
+  const titleCase = ordinaryWords.length >= 3 &&
+    ordinaryWords.filter(word => /^[A-Z][a-z]+$/.test(word)).length >= ordinaryWords.length * 0.75;
+  return value.replace(/https?:\/\/[^\s]+|[\w.+-]+@[\w.-]+\.[A-Za-z]+|\b[A-Za-z]+\b/g,
+    (token, index: number, source: string) => {
+      if (!/^[A-Za-z]+$/.test(token)) return token;
+      if (token === 'i') return 'I';
+      const before = source.slice(0, index);
+      const sentenceStart = /(?:^|[!?](?:["'”’)]*)\s+|\.(?:["'”’)]*)\s+|\n)\s*["'“‘(]*$/.test(before);
+      if (sentenceStart) return token.charAt(0).toUpperCase() + token.slice(1);
+      const lower = token.toLowerCase();
+      const conjunctionAfterComma = /,\s+$/.test(before) && /^(And|Or|But)$/.test(token);
+      return conjunctionAfterComma || (titleCase && /^[A-Z][a-z]+$/.test(token) &&
+        commonSentenceWords.has(lower)) ? lower : token;
+    });
+}
+
 const hasHangul = (value: string) => /[\uAC00-\uD7A3]/.test(value);
 
 /**

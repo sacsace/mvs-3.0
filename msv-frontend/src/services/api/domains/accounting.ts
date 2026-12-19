@@ -10,7 +10,12 @@ type PettyCashEntry = {
   funding_voucher_id?: number | null;
   occurred_at?: string;
   entry_key?: string;
+  custodian_id?: number;
+  approver_id?: number | null;
+  cc_user_ids?: number[];
 };
+
+type PettyCashFundingApprover = { custodian_id: number; approver_name: string | null };
 
 export type PettyCashSpendingReport = {
   start: string | null;
@@ -29,12 +34,16 @@ function isPettyCashEntry(value: unknown): value is PettyCashEntry {
 }
 
 function readPettyCashLedger(response: { success?: boolean; data?: unknown } | undefined) {
-  const ledger = response?.data as { balance?: unknown; entries?: unknown } | null | undefined;
+  const ledger = response?.data as { balance?: unknown; entries?: unknown; fundingApprovers?: unknown } | null | undefined;
   if (response?.success !== true || typeof ledger?.balance !== 'number' || !Number.isFinite(ledger.balance) ||
       !Array.isArray(ledger.entries) || !ledger.entries.every(isPettyCashEntry)) {
     throw new Error('INVALID_PETTY_CASH_LEDGER_RESPONSE');
   }
-  return { balance: ledger.balance, entries: ledger.entries as PettyCashEntry[] };
+  const fundingApprovers = Array.isArray(ledger.fundingApprovers) ? ledger.fundingApprovers as PettyCashFundingApprover[] : undefined;
+  return {
+    balance: ledger.balance, entries: ledger.entries as PettyCashEntry[],
+    ...(fundingApprovers ? { fundingApprovers } : {}),
+  };
 }
 
 async function postMultipartFormData(path: string, formData: FormData, receiptUploadToken?: string) {
@@ -262,6 +271,8 @@ export const accountingService = {
   addPettyCashExpense: async (company_id: number, expense: {
     amount: number; description: string; spent_on: string; receipt?: File; receiptUploadId?: string; requestKey: string;
     kind?: 'expense' | 'return';
+    approverId?: number;
+    ccUserIds?: number[];
   }) => {
     const form = new FormData();
     form.append('company_id', String(company_id));
@@ -269,6 +280,8 @@ export const accountingService = {
     form.append('description', expense.description);
     form.append('spent_on', expense.spent_on);
     if (expense.kind) form.append('kind', expense.kind);
+    if (expense.approverId) form.append('approver_id', String(expense.approverId));
+    if (expense.ccUserIds?.length) form.append('cc_user_ids', expense.ccUserIds.join(','));
     if (expense.receipt) form.append('receipt', expense.receipt);
     if (expense.receiptUploadId) form.append('receipt_upload_id', expense.receiptUploadId);
     form.append('request_key', expense.requestKey);

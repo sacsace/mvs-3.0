@@ -3,7 +3,7 @@ import {
   formatOtHourDisplay,
   resolvePayslipProratedPackageParts,
 } from './payroll/payrollGridUtils';
-import { loadPayrollColumnPrefs } from './payroll/payrollColumnPrefs';
+import { isPayrollDeductionColumn, loadPayrollColumnPrefs } from './payroll/payrollColumnPrefs';
 import { loadPayrollSalaryRatios } from './payroll/payrollSalaryRatios';
 
 export type PayslipLedgerLine = { label: string; amount: number; highlight?: boolean };
@@ -56,11 +56,20 @@ export function buildPayslipLedger(
   const ptAmt = parseMoney(row.pt);
   const statutory = pfEmp + esicEmp + tdsAmt + ptAmt;
   const deductField = Math.max(0, parseMoney(row.deduct_this_month));
+  const prefs = loadPayrollColumnPrefs(companyId);
+  const customDeductions = Object.entries(row.custom_allowances ?? {})
+    .filter(([id, amount]) => isPayrollDeductionColumn(id) && amount > 0)
+    .map(([id, amount]) => ({
+      label: prefs.customColumns.find(column => column.id === id)?.label ?? id.slice('deduction__'.length).replace(/_/g, ' '),
+      amount,
+    }));
+  const customDeductionTotal = customDeductions.reduce((sum, item) => sum + item.amount, 0);
   // deductions가 총공제면 그대로, 선공제(advance)만이면 법정 공제에 가산 (서버 resolvePayrollNetSalary와 동일)
   const totalDeductions =
-    deductField >= statutory ? deductField : statutory + deductField;
+    customDeductionTotal + (customDeductions.length > 0 || deductField < statutory
+      ? statutory + deductField : deductField);
   const otherDeduct =
-    deductField >= statutory ? Math.max(0, deductField - statutory) : deductField;
+    customDeductions.length === 0 && deductField >= statutory ? Math.max(0, deductField - statutory) : deductField;
   const storedNet = parseMoney(row.net_salary_payable);
   const recomputedNet = Math.max(0, Math.floor(grossPay - totalDeductions));
   const netPay =
@@ -114,9 +123,9 @@ export function buildPayslipLedger(
           });
         }
 
-        const prefs = loadPayrollColumnPrefs(companyId);
         const shown = new Set<string>();
         for (const col of prefs.customColumns) {
+          if (isPayrollDeductionColumn(col.id)) continue;
           const amount = Number(row.custom_allowances?.[col.id]) || 0;
           if (amount <= 0) continue;
           shown.add(col.id);
@@ -133,7 +142,7 @@ export function buildPayslipLedger(
           lines.push({ label, amount, highlight: true });
         }
         Object.entries(row.custom_allowances || {}).forEach(([key, amount]) => {
-          if (shown.has(key) || !(Number(amount) > 0)) return;
+          if (shown.has(key) || isPayrollDeductionColumn(key) || !(Number(amount) > 0)) return;
           lines.push({
             label: key.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()),
             amount: Number(amount) || 0,
@@ -149,6 +158,7 @@ export function buildPayslipLedger(
     { label: labels.esicEmployee, amount: esicEmp },
     { label: labels.pt, amount: ptAmt },
     { label: labels.tds, amount: tdsAmt },
+    ...customDeductions,
   ];
   if (otherDeduct > 0) {
     deductionItems.push({ label: labels.deductMonth, amount: otherDeduct });

@@ -12,6 +12,7 @@ export type PayrollGridRow = {
   bank_account: string;
   ifsc: string;
   bank_name: string;
+  residence_state?: string;
   employee_email: string;
   department: string;
   employee_name: string;

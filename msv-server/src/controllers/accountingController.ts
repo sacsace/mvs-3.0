@@ -41,7 +41,36 @@ import { finalizeExpenseReceiptFilename } from '../utils/documentDownloadFilenam
 import { createExpenseReceiptToken, REMITTANCE_PROOF_DIRECTORY } from '../utils/expenseReceiptUpload';
 import { getUploadRoot } from '../utils/uploadPath';
 import { resolveRequestCompanyId } from '../utils/resolveRequestCompanyId';
-import { readPettyCashSpendingReport } from '../services/pettyCashSpendingReport';
+import { canViewVoucherPettyCashSpending, pettyCashRecipientId, readPettyCashSpendingReport } from '../services/pettyCashSpendingReport';
+import { getPettyCashBalance, lockPettyCashLedger } from './pettyCashController';
+
+const pettyCashBalanceMessage = '일반 추가 운영금은 수령자의 잔액이 0일 때 신청할 수 있습니다. 잔액이 남아 있으면 전표의 지출 예정액을 입력해 부족분을 신청해 주세요.';
+const pettyCashShortfallMessage = '추가 운영금은 수령자의 지출 예정액에서 현재 잔액을 뺀 부족분까지만 신청·승인·입금할 수 있습니다.';
+const pettyCashApproverMessage = 'Petty Cash 운영금 전표는 지정된 승인자가 승인해야 입금할 수 있습니다.';
+const pettyCashScope = (expense: { tenant_id: number; company_id: number; requester_id: number; items?: unknown }) => ({
+  tenant_id: Number(expense.tenant_id),
+  company_id: Number(expense.company_id),
+  custodian_id: pettyCashRecipientId(expense),
+});
+
+const readPettyCashPlannedAmount = (items: unknown) =>
+  Number(mergeExpenseItemsMeta(items, {}).meta.pettyCashPlannedExpenseAmount || 0);
+
+async function pettyCashFundingBlockReason(
+  scope: ReturnType<typeof pettyCashScope>, items: unknown, amount: number, transaction?: Transaction
+) {
+  const balance = await getPettyCashBalance(scope, transaction);
+  const plannedAmount = readPettyCashPlannedAmount(items);
+  if (!Number.isFinite(plannedAmount) || plannedAmount < 0 ||
+      !Number.isSafeInteger(Math.round(plannedAmount * 100))) return pettyCashShortfallMessage;
+  if (!plannedAmount) {
+    if (balance === 0) return null;
+    return `${pettyCashBalanceMessage} 현재 잔액 ₹${balance.toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
+  }
+  const shortfall = Math.round(plannedAmount * 100) - Math.round(balance * 100);
+  const requested = Math.round(amount * 100);
+  return Number.isSafeInteger(requested) && requested > 0 && requested <= shortfall ? null : pettyCashShortfallMessage;
+}
 
 const ensureInvoiceColumns = schemaInitializer('[accounting] ensureInvoiceColumns skipped:', async () => {
   await sequelize.query(`
@@ -2994,19 +3023,35 @@ const isExpenseSalaryAdvance = (itemsValue: unknown) => {
 const expenseRequiresReceiptOrRemarks = (itemsValue: unknown) =>
   !isExpenseStatutoryTaxVoucher(itemsValue) && !isExpenseSalaryAdvance(itemsValue) && !isExpensePettyCash(itemsValue);
 
-async function setEmployeeExpenseRecipient(items: unknown, tenantId: number, requesterId: number, transaction?: Transaction) {
+async function setEmployeeExpenseRecipient(
+  items: unknown, tenantId: number, companyId: number, requesterId: number,
+  canChooseRecipient: boolean, transaction?: Transaction,
+) {
   const pettyCash = isExpensePettyCash(items);
   if (!pettyCash && !isExpenseSalaryAdvance(items)) return items;
+  const rawRecipient = pettyCash ? mergeExpenseItemsMeta(items, {}).meta.advanceRecipientId : undefined;
+  const recipientId = rawRecipient == null || rawRecipient === '' ? requesterId : Number(rawRecipient);
+  if (!Number.isInteger(recipientId) || recipientId <= 0 || recipientId > 2147483647) {
+    throw Object.assign(new Error('운영금 수령자를 확인해 주세요.'), { status: 400 });
+  }
+  if (recipientId !== requesterId && !canChooseRecipient) {
+    throw Object.assign(new Error('다른 사용자를 수령자로 지정할 권한이 없습니다.'), { status: 403 });
+  }
   const requester = await User.findOne({
-    where: { id: requesterId, tenant_id: tenantId },
+    where: { id: recipientId, tenant_id: tenantId,
+      ...(recipientId !== requesterId ? { company_id: companyId, status: 'active' } : {}) },
     attributes: ['username', 'email', 'phone', 'bank_name', 'bank_account', 'bank_ifsc'],
     transaction,
   });
+  if (recipientId !== requesterId && !requester) {
+    throw Object.assign(new Error('선택한 회사의 활성 사용자만 수령자로 지정할 수 있습니다.'), { status: 400 });
+  }
   const normalized = mergeExpenseItemsMeta(items, {
     partnerId: '', partner_id: '', department: '', gstNumber: '', gst_number: '',
     partnerName: '', partner_name: '', companyName: '',
     partnerRepresentative: '', partnerPan: '', partnerAddress: '', partnerPhone: '', partnerEmail: '',
-    advanceRecipientId: requesterId,
+    advanceRecipientId: recipientId,
+    advanceRecipientName: requester?.username ?? '',
     advanceRecipientEmail: requester?.email ?? '',
     advanceRecipientPhone: requester?.phone ?? '',
     acHolder: requester?.bank_account ? requester.username : '',
@@ -3169,6 +3214,9 @@ async function validateExpenseCcUserIds(
 const sanitizeExpenseForUser = (expense: any, user: any) => {
   const data = expense?.toJSON ? expense.toJSON() : { ...(expense || {}) };
   data.cc_user_ids = normalizeExpenseCcUserIdsRaw(data.cc_user_ids);
+  if (data.items?.meta?.pettyCashSpendingReport && !canViewVoucherPettyCashSpending(data, user)) {
+    data.items = { ...data.items, meta: { ...data.items.meta, pettyCashSpendingReport: null } };
+  }
   const logs = Array.isArray(data.bank_transfer_logs) ? data.bank_transfer_logs : [];
   data.remittance_history = logs
     .map((log: any) => {
@@ -3696,9 +3744,16 @@ export const createExpenseReport = async (req: RequestWithUser, res: Response) =
             .replace(/[^A-Z0-9]/g, '');
           const companyCode = buildCompanyAbbreviation(configuredCompanyCode || company?.name);
           const voucherNo = await allocateExpenseVoucherNo(tenant_id, company_id, companyCode, transaction);
-          const recipientItems = await setEmployeeExpenseRecipient(items, tenant_id, requester_id, transaction);
+          const recipientItems = await setEmployeeExpenseRecipient(
+            items, tenant_id, company_id, requester_id, canManageExpenseTransfer(req.user), transaction,
+          );
+          const fundingScope = pettyCashScope({ tenant_id, company_id, requester_id, items: recipientItems });
+          if (createStatus === 'submitted' && isExpensePettyCash(recipientItems)) {
+            const blocked = await pettyCashFundingBlockReason(fundingScope, recipientItems, Number(total_amount), transaction);
+            if (blocked) throw Object.assign(new Error(blocked), { status: 409 });
+          }
           const pettyCashSpendingReport = createStatus === 'submitted' && isExpensePettyCash(recipientItems)
-            ? await readPettyCashSpendingReport(tenant_id, company_id, requester_id, transaction) : null;
+            ? await readPettyCashSpendingReport(tenant_id, company_id, fundingScope.custodian_id, transaction) : null;
           const itemsWithVoucher = mergeExpenseItemsMeta(recipientItems, {
             voucherNo, pettyCashExpenseId: null, pettyCashSpendingReport,
           });
@@ -3763,10 +3818,7 @@ export const createExpenseReport = async (req: RequestWithUser, res: Response) =
               requester_name: requester_name || req.user.username,
               requester_department: resolvedRequesterDepartment,
               requester_position: resolvedRequesterPosition,
-              total_amount: (() => {
-                const n = Number(total_amount) || 0;
-                return n >= 0 ? Math.floor(n) : Math.ceil(n);
-              })(),
+              total_amount: roundExpensePayment({ items: itemsFinal }, Number(total_amount) || 0),
               currency: 'INR',
               purpose: safePurpose,
               items: itemsFinal,
@@ -3888,12 +3940,14 @@ export const updateExpenseReport = async (req: RequestWithUser, res: Response) =
           (!isDraftEdit || existingMeta.pettyCashExpenseId)) {
         return res.status(400).json({ success: false, message: 'Petty Cash 전표 유형은 변경할 수 없습니다.' });
       }
+      const recipientItems = await setEmployeeExpenseRecipient(nextBody.items, tenant_id, company_id, user_id, canManageExpenseTransfer(req.user));
+      const sameRecipient = pettyCashRecipientId({ requester_id: user_id, items: recipientItems }) === pettyCashRecipientId(expense);
       nextBody.items = mergeExpenseItemsMeta(
-        await setEmployeeExpenseRecipient(nextBody.items, tenant_id, user_id),
+        recipientItems,
         {
           voucherNo: existingNo,
           pettyCashExpenseId: null,
-          pettyCashSpendingReport: nextIsPettyCash ? existingMeta.pettyCashSpendingReport ?? null : null,
+          pettyCashSpendingReport: nextIsPettyCash && sameRecipient ? existingMeta.pettyCashSpendingReport ?? null : null,
         }
       );
       if (existingMeta.pettyCashExpenseId) {
@@ -3978,10 +4032,18 @@ export const updateExpenseReport = async (req: RequestWithUser, res: Response) =
         nextBody.items = assigned.items;
       }
     }
+    const fundingScope = pettyCashScope({ tenant_id, company_id, requester_id: user_id, items: nextBody.items ?? expense.items });
+    if (isSubmit && isExpensePettyCash(nextBody.items ?? expense.items) && Number(expense.paid_amount || 0) === 0) {
+      const blocked = await pettyCashFundingBlockReason(
+        fundingScope, nextBody.items ?? expense.items, Number(nextBody.total_amount ?? expense.total_amount)
+      );
+      if (blocked) return res.status(409).json({ success: false, message: blocked });
+    }
     if (isSubmit && isExpensePettyCash(nextBody.items ?? expense.items) &&
-        !existingMeta.pettyCashExpenseId && !existingMeta.pettyCashSpendingReport) {
+        !existingMeta.pettyCashExpenseId &&
+        !mergeExpenseItemsMeta(nextBody.items ?? expense.items, {}).meta.pettyCashSpendingReport) {
       nextBody.items = mergeExpenseItemsMeta(nextBody.items ?? expense.items, {
-        pettyCashSpendingReport: await readPettyCashSpendingReport(tenant_id, company_id, Number(expense.requester_id)),
+        pettyCashSpendingReport: await readPettyCashSpendingReport(tenant_id, company_id, fundingScope.custodian_id),
       });
     }
 
@@ -4026,8 +4088,7 @@ export const updateExpenseReport = async (req: RequestWithUser, res: Response) =
     if (existingMeta.pettyCashExpenseId) {
       nextBody.total_amount = expense.total_amount;
     } else if (nextBody.total_amount != null) {
-      const n = Number(nextBody.total_amount) || 0;
-      nextBody.total_amount = n >= 0 ? Math.floor(n) : Math.ceil(n);
+      nextBody.total_amount = roundExpensePayment({ items: nextBody.items ?? expense.items }, Number(nextBody.total_amount) || 0);
     }
     if (isSubmit && !expense.submitted_at) {
       nextBody.submitted_at = new Date();
@@ -4066,7 +4127,7 @@ export const updateExpenseReport = async (req: RequestWithUser, res: Response) =
 
     res.json({ success: true, data: sanitizeExpenseForUser(expense, req.user) });
   } catch (error: any) {
-    if (error instanceof ExpensePartnerRegistrationError) {
+    if (error instanceof ExpensePartnerRegistrationError || [400, 403].includes(error?.status)) {
       return res.status(error.status).json({ success: false, message: error.message });
     }
     console.error('지출결의서 수정 오류:', error);
@@ -4188,6 +4249,11 @@ export const updateExpenseReportStatus = async (req: RequestWithUser, res: Respo
           message: '반려된 문서는 재요청 후에만 승인할 수 있습니다.',
         });
       }
+      if (isExpensePettyCash(expense.items) &&
+          (!designatedId || designatedId !== Number(user_id) || designatedId === Number(expense.requester_id) ||
+            designatedId === pettyCashRecipientId(expense))) {
+        return res.status(403).json({ success: false, message: pettyCashApproverMessage });
+      }
       // root: 지정 승인자가 아니어도 타사 결의서 승인 가능
       if (!isRootActor && (!designatedId || designatedId !== Number(user_id))) {
         return res.status(403).json({ success: false, message: '지정된 승인권자만 처리할 수 있습니다.' });
@@ -4225,6 +4291,11 @@ export const updateExpenseReportStatus = async (req: RequestWithUser, res: Respo
       }
     }
 
+    if ((status === 'submitted' || status === 'approved') && isExpensePettyCash(expense.items) &&
+        Number(expense.paid_amount || 0) === 0) {
+      const blocked = await pettyCashFundingBlockReason(pettyCashScope(expense), expense.items, Number(expense.total_amount));
+      if (blocked) return res.status(409).json({ success: false, message: blocked });
+    }
     const patch: Record<string, any> = { status };
     if (status === 'submitted' && prevStatus === 'rejected') {
       if (isRevisionRejectedExpense(expense.items)) {
@@ -4334,7 +4405,7 @@ export const updateExpenseReportStatus = async (req: RequestWithUser, res: Respo
       if (!meta.pettyCashExpenseId && !meta.pettyCashSpendingReport) {
         patch.items = mergeExpenseItemsMeta(items, {
           pettyCashSpendingReport: await readPettyCashSpendingReport(
-            Number(expense.tenant_id), Number(expense.company_id), Number(expense.requester_id)
+            Number(expense.tenant_id), Number(expense.company_id), pettyCashRecipientId(expense)
           ),
         });
       }
@@ -4902,7 +4973,8 @@ const roundMoney = (value: number) => {
 };
 
 const roundExpensePayment = (expense: any, amount: number) =>
-  mergeExpenseItemsMeta(expense.items, {}).meta.pettyCashExpenseId
+  (mergeExpenseItemsMeta(expense.items, {}).meta.pettyCashExpenseId ||
+    (isExpensePettyCash(expense.items) && readPettyCashPlannedAmount(expense.items) > 0))
     ? Math.round((amount + Number.EPSILON) * 100) / 100
     : roundMoney(amount);
 
@@ -5230,7 +5302,7 @@ export const completeExpensePayment = async (req: RequestWithUser, res: Response
       completed_by: user_id
     });
 
-    await expense.update({
+    const paymentPatch = {
       paid_amount: paidAfter,
       // 프로포마만 있으면 전액 송금해도 지급완료(종료) 처리하지 않음
       payment_request_status: canClose ? 'paid' : 'approved',
@@ -5247,7 +5319,35 @@ export const completeExpensePayment = async (req: RequestWithUser, res: Response
       },
       bank_transfer_logs: transferLogs,
       bank_transfer_error: null
-    });
+    };
+    if (isExpensePettyCash(expense.items)) {
+      const scope = pettyCashScope(expense);
+      const blocked = await sequelize.transaction(async transaction => {
+        await lockPettyCashLedger(scope, transaction);
+        const latest = await ExpenseReport.findOne({
+          where: expenseScopeWhere(req.user, id),
+          transaction,
+          lock: transaction.LOCK.UPDATE,
+        });
+        if (!latest || latest.updatedAt.getTime() !== expense.updatedAt.getTime()) {
+          return '전표가 변경되었습니다. 다시 조회한 뒤 입금해 주세요.';
+        }
+        const approver = readExpenseApproverId(latest);
+        const approved = parseApprovalFlow(latest.approval_flow).some((step: any) =>
+          step.status === 'approved' && Number(step.changedById ?? step.approverId) === approver);
+        if (latest.status !== 'approved' || !approver || approver === scope.custodian_id ||
+            approver === Number(latest.requester_id) || !approved) {
+          return pettyCashApproverMessage;
+        }
+        const fundingBlocked = await pettyCashFundingBlockReason(scope, latest.items, requestedAmount, transaction);
+        if (fundingBlocked) return fundingBlocked;
+        await latest.update(paymentPatch, { transaction });
+        return null;
+      });
+      if (blocked) return res.status(409).json({ success: false, message: blocked });
+    } else {
+      await expense.update(paymentPatch);
+    }
     res.locals.keepUploadedProof = true;
 
     notifyUser(

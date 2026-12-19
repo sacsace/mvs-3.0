@@ -169,8 +169,13 @@ export function ensureLeadColumns(order: string[]): string[] {
   return next;
 }
 
-export function createCustomColumnId(label: string, existing: PayrollCustomColumn[]): string {
-  let id = slugifyLabel(label);
+export function isPayrollDeductionColumn(id: string): boolean {
+  return id.startsWith('deduction__');
+}
+
+export function createCustomColumnId(label: string, existing: PayrollCustomColumn[], deduction = false): string {
+  const prefix = deduction ? 'deduction__' : '';
+  let id = prefix + slugifyLabel(label).slice(0, deduction ? 30 : 40);
   const used = new Set(existing.map((c) => c.id));
   if (!used.has(id)) return id;
   let n = 2;
@@ -206,7 +211,10 @@ export function placeCustomColumnsAfterTransport(
         ? sumIdx
         : Math.max(0, withoutCustom.length - 1);
   const next = [...withoutCustom];
-  next.splice(insertAt, 0, ...orderedCustom);
+  const isDeduction = (field: string) => isPayrollDeductionColumn(parseCustomColumnField(field) ?? '');
+  next.splice(insertAt, 0, ...orderedCustom.filter(field => !isDeduction(field)));
+  const netIndex = next.indexOf('net_salary_payable');
+  next.splice(netIndex < 0 ? next.length : netIndex, 0, ...orderedCustom.filter(isDeduction));
   return next;
 }
 
