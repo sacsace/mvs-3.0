@@ -4521,7 +4521,7 @@ export const downloadExpenseAttachment = async (req: RequestWithUser, res: Respo
   const { id, category, filename } = req.params;
   const notFound = () => res.status(404).json({ success: false, message: '첨부파일을 찾을 수 없습니다.' });
   if (!/^\d+$/.test(id) || !['expense-receipts', 'expense-remittance-proofs'].includes(category) ||
-    !filename || filename === '.' || filename === '..' || /[\\/:\x00-\x1f]/.test(filename)) return notFound();
+    !filename || filename === '.' || filename === '..' || /[\\/:]/.test(filename) || Array.from(filename).some(character => character.charCodeAt(0) < 32)) return notFound();
 
   const relativePath = `${category}/${filename}`;
   const matchesPath = (stored: unknown) => {

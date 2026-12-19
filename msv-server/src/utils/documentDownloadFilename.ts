@@ -16,6 +16,8 @@ export function sanitizeFilenamePart(
     .replace(/\bpvt\.?\s*ltd\.?\b/gi, '')
     .replace(/\bpvt\.?\s*limited\b/gi, '')
     .replace(/[\\/:*?"<>|]+/g, '_')
+    // Control characters are intentionally removed from untrusted download filenames.
+    // eslint-disable-next-line no-control-regex
     .replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g, '')
     .replace(/\s+/g, ' ')
     .replace(/_+/g, '_')
